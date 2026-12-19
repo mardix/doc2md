@@ -49,7 +49,7 @@ async fn async_default_job_get_and_fields() {
 async fn pdf_ocr_on_batches_and_counts_pages() {
     let s = server_with(None, None, |v| {
         // 8000 / 800 * 0.8 = 8 pages per batch
-        v.insert("DOCVISION_LLM_MAX_OUTPUT_TOKENS".into(), "8000".into());
+        v.insert("DOC2MD_LLM_MAX_OUTPUT_TOKENS".into(), "8000".into());
     })
     .await;
     let p = s.write("scan.pdf", &fixtures::pdf(20));
@@ -184,7 +184,7 @@ async fn images_via_vision() {
 #[tokio::test]
 async fn compatible_provider_gets_pdf_inline() {
     let s = server_with(None, None, |v| {
-        v.insert("DOCVISION_LLM_PROVIDER".into(), "local".into());
+        v.insert("DOC2MD_LLM_PROVIDER".into(), "local".into());
     })
     .await;
     let p = s.write("a.pdf", &fixtures::pdf(2));
@@ -197,7 +197,7 @@ async fn compatible_provider_gets_pdf_inline() {
 #[tokio::test]
 async fn retries_and_accounting_on_failures() {
     let s = server_with(None, None, |v| {
-        v.insert("DOCVISION_LLM_MAX_RETRIES".into(), "1".into());
+        v.insert("DOC2MD_LLM_MAX_RETRIES".into(), "1".into());
     })
     .await;
     *s.mock.p5xx.lock().unwrap() = 1.0;
@@ -226,7 +226,7 @@ async fn retries_and_accounting_on_failures() {
 #[tokio::test]
 async fn breaker_opens_and_fails_fast() {
     let s = server_with(None, None, |v| {
-        v.insert("DOCVISION_LLM_MAX_RETRIES".into(), "0".into());
+        v.insert("DOC2MD_LLM_MAX_RETRIES".into(), "0".into());
     })
     .await;
     *s.mock.p5xx.lock().unwrap() = 1.0;
@@ -386,8 +386,8 @@ async fn destinations_local_jsonl() {
 #[tokio::test]
 async fn queue_full_returns_429_with_retry_after() {
     let s = server_with(None, None, |v| {
-        v.insert("DOCVISION_QUEUE_DEPTH".into(), "2".into());
-        v.insert("DOCVISION_MAX_CONCURRENT_JOBS".into(), "1".into());
+        v.insert("DOC2MD_QUEUE_DEPTH".into(), "2".into());
+        v.insert("DOC2MD_MAX_CONCURRENT_JOBS".into(), "1".into());
     })
     .await;
     s.mock.set_latency(1500, 1500);
@@ -416,7 +416,7 @@ async fn queue_full_returns_429_with_retry_after() {
 #[tokio::test]
 async fn job_bigger_than_budget_is_413_and_sync_busy_is_503() {
     let s = server_with(None, None, |v| {
-        v.insert("DOCVISION_MEMORY_BUDGET".into(), "2MiB".into());
+        v.insert("DOC2MD_MEMORY_BUDGET".into(), "2MiB".into());
     })
     .await;
     let p = s.write("big.md", &vec![b'a'; 1 << 20]);
@@ -428,8 +428,8 @@ async fn job_bigger_than_budget_is_413_and_sync_busy_is_503() {
 #[tokio::test]
 async fn throughput_settles_under_provider_rate_limits() {
     let s = server_with(None, None, |v| {
-        v.insert("DOCVISION_LLM_MAX_RETRIES".into(), "10".into());
-        v.insert("DOCVISION_LLM_MAX_CONCURRENCY".into(), "32".into());
+        v.insert("DOC2MD_LLM_MAX_RETRIES".into(), "10".into());
+        v.insert("DOC2MD_LLM_MAX_CONCURRENCY".into(), "32".into());
     })
     .await;
     s.mock.set_latency(50, 100);
@@ -455,7 +455,7 @@ async fn throughput_settles_under_provider_rate_limits() {
     assert!(s.mock.rejected_429.load(SeqCst) > 0, "the limit was actually hit");
     let m = s.client.get(format!("{}/metrics", s.url)).header("x-access-token", TOKEN).send().await.unwrap().text().await.unwrap();
     let ceiling: i64 =
-        m.lines().find(|l| l.starts_with("docvision_provider_aimd_ceiling")).and_then(|l| l.rsplit(' ').next()).unwrap().parse().unwrap();
+        m.lines().find(|l| l.starts_with("doc2md_provider_aimd_ceiling")).and_then(|l| l.rsplit(' ').next()).unwrap().parse().unwrap();
     assert!(ceiling < 32, "AIMD reduced the ceiling ({ceiling})");
 }
 

@@ -1,6 +1,7 @@
-//! docvisionllm: a lean, high-throughput document-to-Markdown HTTP service.
+//! doc2md: a lean, high-throughput document-to-Markdown HTTP service.
 
 pub mod admission;
+pub mod boiler;
 pub mod browser;
 pub mod cache;
 pub mod config;
@@ -51,7 +52,7 @@ pub struct App {
     pub running_jobs: std::sync::atomic::AtomicUsize,
     pub history_key: [u8; 32],
     pub started: Instant,
-    /// The browser container, when `DOCVISION_BROWSER_URL` is set.
+    /// The browser container, when `DOC2MD_BROWSER_URL` is set.
     pub browser: Option<browser::Browser>,
     #[cfg(feature = "s3")]
     pub crawls: crawl::Crawls,
@@ -80,7 +81,7 @@ pub struct Running {
 pub async fn start(cfg: Config) -> Result<Running, String> {
     let t0 = Instant::now();
     let step =
-        |name: &str| tracing::debug!(target: "docvisionllm::startup", step = name, elapsed_us = t0.elapsed().as_micros() as u64, "startup");
+        |name: &str| tracing::debug!(target: "doc2md::startup", step = name, elapsed_us = t0.elapsed().as_micros() as u64, "startup");
     for d in [cfg.data_dir.clone(), cfg.data_dir.join("staging"), cfg.data_dir.join("results"), cfg.data_dir.join("images")] {
         std::fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     }

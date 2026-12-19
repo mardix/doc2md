@@ -1,7 +1,9 @@
 //! ODT / ODS / ODP (`odf-epub` feature): streaming `content.xml`.
 
+use super::records::{Header, write_record};
 use super::{Extracted, Limits, Package, XResult, attr, capacity_hint, read_dc_title, write_table, xml_reader};
 use crate::markdown::{Segment, SpanKind};
+use crate::rpc::TableFormat;
 use crate::source::Format;
 use quick_xml::events::Event;
 use std::path::Path;
@@ -191,6 +193,12 @@ pub fn extract(path: &Path, format: Format, limits: &Limits) -> XResult<Extracte
                                     }
                                 }
                                 None if rows.is_empty() => out.push_str("_(empty table)_\n\n"),
+                                None if format == Format::Ods && limits.table_format == TableFormat::Records && rows.len() > 1 => {
+                                    let header = Header::new(&rows[0]);
+                                    for (i, r) in rows[1..].iter().enumerate() {
+                                        write_record(&mut out, i + 1, &header, r);
+                                    }
+                                }
                                 None => write_table(&mut out, &rows),
                             }
                         }

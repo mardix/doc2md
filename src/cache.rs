@@ -2,6 +2,7 @@
 
 use crate::result::Body;
 use crate::rpc::{AppError, Options};
+use crate::source::Format;
 use dashmap::DashMap;
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared, WeakShared};
@@ -11,8 +12,8 @@ pub type FlightResult = Result<Arc<Body>, AppError>;
 type Flight = Shared<BoxFuture<'static, FlightResult>>;
 type Weak = WeakShared<BoxFuture<'static, FlightResult>>;
 
-/// blake3(source) + normalized output-affecting options + provider + model + extractor version.
-pub fn key(source_hash: &blake3::Hash, opts: &Options, provider: &str, model: &str) -> String {
+/// blake3(source) + format + normalized output-affecting options + provider + model + extractor version.
+pub fn key(source_hash: &blake3::Hash, format: Format, opts: &Options, provider: &str, model: &str) -> String {
     let mut v = opts.sanitized();
     if let Some(o) = v.as_object_mut() {
         // Delivery options and the provider/model (hashed separately) do not affect the output.
@@ -39,6 +40,8 @@ pub fn key(source_hash: &blake3::Hash, opts: &Options, provider: &str, model: &s
     }
     let mut h = blake3::Hasher::new();
     h.update(source_hash.as_bytes());
+    // The same bytes read differently as `a.txt` and `a.csv`.
+    h.update(format.name().as_bytes());
     h.update(serde_json::to_string(&v).unwrap_or_default().as_bytes());
     h.update(provider.as_bytes());
     h.update(b"\0");
@@ -149,9 +152,10 @@ mod tests {
         let h = blake3::hash(b"doc");
         let a = Options::default();
         let b = Options { overwrite: true, execution: crate::rpc::Execution::Sync, ..Default::default() };
-        assert_eq!(key(&h, &a, "p", "m"), key(&h, &b, "p", "m"));
+        assert_eq!(key(&h, Format::Text, &a, "p", "m"), key(&h, Format::Text, &b, "p", "m"));
         let c = Options { chunk_size: 500, ..Default::default() };
-        assert_ne!(key(&h, &a, "p", "m"), key(&h, &c, "p", "m"));
-        assert_ne!(key(&h, &a, "p", "m"), key(&h, &a, "p", "m2"));
+        assert_ne!(key(&h, Format::Text, &a, "p", "m"), key(&h, Format::Text, &c, "p", "m"));
+        assert_ne!(key(&h, Format::Text, &a, "p", "m"), key(&h, Format::Text, &a, "p", "m2"));
+        assert_ne!(key(&h, Format::Text, &a, "p", "m"), key(&h, Format::Csv, &a, "p", "m"));
     }
 }

@@ -270,7 +270,7 @@ fn write_fields<W: Write>(w: &mut W, v: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut f, v).map_err(io::Error::other)
 }
 
-/// Counts bytes and enforces `DOCVISION_MAX_RESULT_BYTES`.
+/// Counts bytes and enforces `DOC2MD_MAX_RESULT_BYTES`.
 pub struct Counting<W> {
     pub inner: W,
     pub n: u64,
@@ -281,7 +281,7 @@ impl<W: Write> Write for Counting<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.n += buf.len() as u64;
         if self.n > self.limit {
-            return Err(io::Error::new(io::ErrorKind::FileTooLarge, "result exceeds DOCVISION_MAX_RESULT_BYTES"));
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, "result exceeds DOC2MD_MAX_RESULT_BYTES"));
         }
         self.inner.write_all(buf)?;
         Ok(buf.len())
@@ -513,7 +513,7 @@ fn local_put(src: Option<&Path>, bytes: Option<&[u8]>, dest: &Path, overwrite: b
     if crate::source::forbidden_path(dest) || crate::source::forbidden_path(&real_dir) {
         return Err(AppError::bad_request("invalid_destination", "this location can't be used as a destination"));
     }
-    let tmp = dir.join(format!(".docvision-{}.tmp", uuid::Uuid::now_v7()));
+    let tmp = dir.join(format!(".doc2md-{}.tmp", uuid::Uuid::now_v7()));
     match (src, bytes) {
         (Some(s), _) => std::fs::copy(s, &tmp).map(|_| ()).map_err(io)?,
         (_, Some(b)) => std::fs::write(&tmp, b).map_err(io)?,
@@ -554,7 +554,7 @@ pub fn s3_store(loc: &crate::source::S3Loc) -> Result<(object_store::aws::Amazon
         (None, Some(_)) => b = b.with_region("us-east-1"),
         (None, None) => {}
     }
-    if let Ok(ep) = std::env::var("DOCVISION_S3_ENDPOINT") {
+    if let Ok(ep) = std::env::var("DOC2MD_S3_ENDPOINT") {
         b = b.with_endpoint(ep).with_allow_http(true).with_virtual_hosted_style_request(false);
     }
     let store = b.build().map_err(|e| format!("invalid S3 configuration: {e}"))?;

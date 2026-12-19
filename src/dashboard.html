@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DOCVISIONLLM dashboard</title>
+<title>DOC2MD dashboard</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cdefs%3E%3ClinearGradient id=%22g%22 x1=%220%22 y1=%220%22 x2=%221%22 y2=%221%22%3E%3Cstop offset=%220%22 stop-color=%22%2394a3b8%22/%3E%3Cstop offset=%221%22 stop-color=%22%230f172a%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22url%28%23g%29%22/%3E%3Cpath d=%22M10 8h6.5a8 8 0 0 1 0 16H10z%22 fill=%22none%22 stroke=%22%23fff%22 stroke-width=%223%22 stroke-linejoin=%22round%22/%3E%3C/svg%3E">
 <style>
   :root {
@@ -250,9 +250,9 @@
 
 <div class="login-wrap hidden" id="loginWrap">
   <div id="login" class="card">
-    <span class="brand"><i></i>DOCVISIONLLM</span>
+    <span class="brand"><i></i>DOC2MD</span>
     <h1>Dashboard</h1>
-    <div class="muted">Enter the access token (<code>DOCVISION_TOKEN</code>). It is kept only in this browser tab.</div>
+    <div class="muted">Enter the access token (<code>DOC2MD_TOKEN</code>). It is kept only in this browser tab.</div>
     <form id="loginForm">
       <input id="token" type="password" autocomplete="current-password" placeholder="Access token" required>
       <button class="btn primary" type="submit">Open dashboard</button>
@@ -264,7 +264,7 @@
 
 <div id="app" class="hidden">
   <aside class="side">
-    <a class="brand" href="#overview"><i></i><span>DOCVISIONLLM</span></a>
+    <a class="brand" href="#overview"><i></i><span>DOC2MD</span></a>
     <a class="btn newbtn" href="#new" id="newBtn">＋ New request</a>
     <nav class="nav" id="tabs">
       <div class="label">Monitor</div>
@@ -334,7 +334,7 @@
             <input type="text" id="fltRequester" placeholder="Requester ID" list="requesters" style="width:170px">
             <datalist id="requesters"></datalist>
             <select id="fltOperation"><option value="">All operations</option><option>convert</option><option>crawl</option><option>summarize</option><option>chunk</option><option>extract</option></select>
-            <select id="fltFormat"><option value="">All formats</option><option>pdf</option><option>docx</option><option>xlsx</option><option>pptx</option><option>html</option><option>markdown</option><option>text</option><option>png</option><option>jpeg</option><option>webp</option><option>odt</option><option>ods</option><option>odp</option><option>epub</option></select>
+            <select id="fltFormat"><option value="">All formats</option><option>pdf</option><option>docx</option><option>xlsx</option><option>pptx</option><option>html</option><option>csv</option><option>json</option><option>eml</option><option>rtf</option><option>markdown</option><option>text</option><option>png</option><option>jpeg</option><option>webp</option><option>odt</option><option>ods</option><option>odp</option><option>epub</option></select>
             <select id="fltStatus"><option value="">Any status</option><option>completed</option><option>partial</option><option>failed</option><option>queued</option><option>running</option><option>limit_reached</option><option>cancelled</option></select>
             <button class="link" id="clearFilters" type="button">Clear</button>
           </div>
@@ -494,7 +494,7 @@
             <div class="field full"><label for="f_headers">Headers</label><textarea class="short" id="f_headers" placeholder="Authorization: Bearer …&#10;Accept-Language: fr-FR"></textarea><div class="help">One per line. Sent only to the source's own site; never stored in results.</div></div>
             <div class="field"><label for="f_query">Query parameters</label><textarea class="short" id="f_query" placeholder="lang=fr"></textarea></div>
             <div class="field"><label for="f_cookies">Cookies</label><textarea class="short" id="f_cookies" placeholder="session=…"></textarea></div>
-            <div class="field"><label for="f_ua">User agent</label><input type="text" id="f_ua" placeholder="docvision/…"></div>
+            <div class="field"><label for="f_ua">User agent</label><input type="text" id="f_ua" placeholder="doc2md/…"></div>
           </div>
         </details>
 
@@ -547,13 +547,24 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const KEY = "docvision.token";
+  const KEY = "doc2md.token";
+  // Saved under the name before the rename.
+  for (const s of ["localStorage", "sessionStorage"]) {
+    try {
+      const st = window[s];
+      for (const k of Object.keys(st).filter((k) => k.startsWith("docvision."))) {
+        const now = k.replace("docvision.", "doc2md.");
+        if (st.getItem(now) === null) st.setItem(now, st.getItem(k));
+        st.removeItem(k);
+      }
+    } catch (_) {}
+  }
   let windowSel = "24h", op = "convert", textOp = "summarize", view = "overview", siteSel = null, timer = null, busy = false, lastStats = null;
 
   // Per-viewer UI memory (collapsed panels). Storage may be unavailable; the page works without it.
   const store = {
-    get(k) { try { return localStorage.getItem("docvision." + k); } catch (_) { return null; } },
-    set(k, v) { try { localStorage.setItem("docvision." + k, v); } catch (_) {} },
+    get(k) { try { return localStorage.getItem("doc2md." + k); } catch (_) { return null; } },
+    set(k, v) { try { localStorage.setItem("doc2md." + k, v); } catch (_) {} },
   };
 
   // ---- helpers (values are always inserted as text, never as HTML) ----
@@ -849,7 +860,7 @@
     } catch (e) {
       $("sitesTable").replaceChildren(el("div", { class: "empty" },
         el("b", {}, e.code === "feature_not_configured" ? "Crawling is not set up" : "Sites unavailable"),
-        e.code === "feature_not_configured" ? "Set DOCVISION_CRAWL_STORE to an s3:// location or a folder to crawl websites." : e.message));
+        e.code === "feature_not_configured" ? "Set DOC2MD_CRAWL_STORE to an s3:// location or a folder to crawl websites." : e.message));
     }
   }
 
@@ -1386,7 +1397,7 @@
     },
   }, null, 2);
   document.querySelectorAll(".exampleSchema").forEach((b) => (b.onclick = () => { $(op === "extract" ? "f_schema_x" : "f_schema").value = receipt(); }));
-  $("dbDownload").onclick = () => download("/_/db", "docvision.sqlite", $("dbDownload"));
+  $("dbDownload").onclick = () => download("/_/db", "doc2md.sqlite", $("dbDownload"));
   $("liveBadge").onclick = () => { location.hash = "#overview"; setTimeout(() => { if (!$("progressSection").classList.contains("hidden")) $("progressSection").scrollIntoView({ behavior: "smooth", block: "start" }); }, 50); };
   $("windows").onclick = (ev) => {
     const w = ev.target.dataset.w;

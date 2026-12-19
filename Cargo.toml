@@ -1,5 +1,5 @@
 [package]
-name = "docvisionllm"
+name = "doc2md"
 version = "0.5.1"
 edition = "2024"
 rust-version = "1.88"
@@ -8,11 +8,11 @@ license = "MIT"
 publish = false
 
 [lib]
-name = "docvisionllm"
+name = "doc2md"
 path = "src/lib.rs"
 
 [[bin]]
-name = "docvisionllm"
+name = "doc2md"
 path = "src/main.rs"
 
 [features]
@@ -52,6 +52,7 @@ percent-encoding = { version = "2", default-features = false, features = ["std"]
 subtle = { version = "2", default-features = false }
 uuid = { version = "1", default-features = false, features = ["v7", "std"] }
 base64 = { version = "0.22", default-features = false, features = ["std"] }
+encoding_rs = { version = "0.8", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 hmac = { version = "0.12", default-features = false, optional = true }
 sha2 = { version = "0.10", default-features = false, optional = true }

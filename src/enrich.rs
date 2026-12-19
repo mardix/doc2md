@@ -622,7 +622,7 @@ async fn load_text(app: &App, p: &TextPayload) -> Result<(String, String), AppEr
             return Err(AppError::new(
                 413,
                 "inline_text_too_large",
-                format!("source_content exceeds DOCVISION_MAX_INLINE_TEXT_BYTES ({cap})"),
+                format!("source_content exceeds DOC2MD_MAX_INLINE_TEXT_BYTES ({cap})"),
             ));
         }
         return Ok((c.clone(), String::new()));
@@ -635,7 +635,7 @@ async fn load_text(app: &App, p: &TextPayload) -> Result<(String, String), AppEr
     let fctx = crate::source::FetchCtx { staging: &app.staging_dir(), max_bytes: cap as u64, request: None };
     let staged = crate::source::fetch(&fctx, &parsed).await.map_err(|e| {
         if e.code == "input_too_large" {
-            AppError::new(413, "inline_text_too_large", "text source exceeds DOCVISION_MAX_INLINE_TEXT_BYTES")
+            AppError::new(413, "inline_text_too_large", "text source exceeds DOC2MD_MAX_INLINE_TEXT_BYTES")
         } else {
             e
         }
@@ -787,6 +787,7 @@ pub async fn chunk_op(app: &Arc<App>, ctx: &ReqCtx, payload: Value, options: Val
         .run(move || {
             let (_, mut chunks) = markdown::analyze(&content, target, &[]);
             markdown::apply_overlap(&content, &mut chunks, overlap, &[]);
+            markdown::repeat_labels(&content, &mut chunks, target);
             serde_json::to_vec(&serde_json::json!({ "chunks": markdown::ChunksSer { content: &content, chunks: &chunks } }))
         })
         .await

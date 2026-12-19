@@ -1,5 +1,5 @@
 //! Rendering web pages in a headless Chrome running in its own container
-//! (`DOCVISION_BROWSER_URL`, e.g. `http://browser:9222`), over the DevTools protocol.
+//! (`DOC2MD_BROWSER_URL`, e.g. `http://browser:9222`), over the DevTools protocol.
 //!
 //! Each render gets a fresh browser context (no shared cookies or storage) and one WebSocket.
 //! Every request the page makes is intercepted: `payload.request` headers go only to the source's
@@ -37,7 +37,7 @@ fn err(m: impl Into<String>) -> AppError {
 
 impl Browser {
     pub fn new(base: &str, concurrency: usize) -> Result<Browser, String> {
-        let base = url::Url::parse(base).map_err(|e| format!("DOCVISION_BROWSER_URL: {e}"))?;
+        let base = url::Url::parse(base).map_err(|e| format!("DOC2MD_BROWSER_URL: {e}"))?;
         Ok(Browser { base, sem: Semaphore::new(concurrency) })
     }
 
@@ -138,7 +138,7 @@ impl Cdp {
         let out = self.eval("JSON.stringify([location.href, document.documentElement.outerHTML])", s).await?;
         let (href, html): (String, String) = serde_json::from_str(out.as_str().unwrap_or("")).map_err(|_| err("cannot read the page"))?;
         if html.len() as u64 > max_bytes {
-            return Err(AppError::new(413, "input_too_large", "the rendered page exceeds DOCVISION_MAX_INPUT_BYTES").stage("fetch"));
+            return Err(AppError::new(413, "input_too_large", "the rendered page exceeds DOC2MD_MAX_INPUT_BYTES").stage("fetch"));
         }
         Ok(Page { html: format!("<!DOCTYPE html>\n{html}"), url: url::Url::parse(&href).unwrap_or_else(|_| u.clone()) })
     }

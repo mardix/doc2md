@@ -7,13 +7,14 @@ use tl::{Node, NodeHandle, Parser};
 
 const MAX_DEPTH: usize = 128;
 
-pub fn extract_file(path: &Path, extract_images: bool) -> XResult<Extracted> {
+pub fn extract_file(path: &Path, extract_images: bool, main_content: bool) -> XResult<Extracted> {
     let bytes = std::fs::read(path).map_err(|e| ExtractError::Corrupt(e.to_string()))?;
     let html = String::from_utf8_lossy(&bytes);
+    let mode = if extract_images { ImgMode::Inline } else { ImgMode::Off };
+    let mut ex = convert_opts(&html, mode, main_content);
     if !extract_images {
-        return Ok(convert(&html));
+        return Ok(ex);
     }
-    let mut ex = convert_with(&html, ImgMode::Inline);
     let mut images = super::images::Images::new(true);
     super::images::resolve(&mut ex, None, &mut images)?;
     images.finish(&mut ex);
@@ -76,6 +77,19 @@ fn strip_blocks(html: &str) -> String {
                     None => i = html.len(),
                 }
                 continue 'outer;
+            }
+        }
+        // `</a\n>`: the parser doesn't recognise a closing tag with space before `>`, which
+        // would leave the element open and nest the rest of the page inside it.
+        if let Some(tail) = rest.strip_prefix("</") {
+            let name_len = tail.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == ':')).unwrap_or(tail.len());
+            let after = &tail[name_len..];
+            let ws = after.len() - after.trim_start().len();
+            if name_len > 0 && ws > 0 && after[ws..].starts_with('>') {
+                out.push_str(&html[i..i + 2 + name_len]);
+                out.push('>');
+                i += 2 + name_len + ws + 1;
+                continue;
             }
         }
         let ch = html[i..].chars().next().unwrap();
@@ -149,6 +163,45 @@ struct Ctx<'p, 'a> {
     img_mode: ImgMode<'a>,
     inline: Vec<Vec<u8>>,
     table: Option<(Vec<Vec<String>>, Option<String>)>,
+    /// Leave out site chrome (menus, page header and footer, sidebars, banners).
+    skip_chrome: bool,
+    /// Inside `<main>` / `<article>`: a `<header>` or `<footer>` there belongs to the content.
+    in_content: usize,
+}
+
+/// Whether an element is site chrome rather than page content: navigation, the page-level
+/// header and footer, sidebars, dialogs, hidden elements, cookie banners and skip links.
+fn is_chrome(tag: &tl::HTMLTag, name: &str, in_content: bool) -> bool {
+    if matches!(name, "nav" | "aside" | "dialog") || (!in_content && matches!(name, "header" | "footer")) {
+        return true;
+    }
+    let attrs = tag.attributes();
+    let attr = |k: &str| attrs.get(k).flatten().map(|v| v.as_utf8_str().to_ascii_lowercase());
+    if attrs.contains("hidden") || attr("aria-hidden").as_deref() == Some("true") {
+        return true;
+    }
+    if let Some(role) = attr("role") {
+        let role = role.trim();
+        if matches!(role, "navigation" | "complementary" | "search" | "dialog" | "alertdialog")
+            || (!in_content && matches!(role, "banner" | "contentinfo"))
+        {
+            return true;
+        }
+    }
+    if let Some(style) = attr("style") {
+        let s: String = style.chars().filter(|c| !c.is_whitespace()).collect();
+        if s.contains("display:none") || s.contains("visibility:hidden") {
+            return true;
+        }
+    }
+    let ids = format!("{} {}", attr("id").unwrap_or_default(), attr("class").unwrap_or_default());
+    ids.split_whitespace().any(|t| {
+        t.contains("cookie") || t.contains("consent") || t.contains("gdpr") || t.starts_with("skip-link") || t.starts_with("skip-to")
+    })
+}
+
+fn is_main(tag: &tl::HTMLTag, name: &str) -> bool {
+    name == "main" || tag.attributes().get("role").flatten().is_some_and(|r| r.as_utf8_str().trim().eq_ignore_ascii_case("main"))
 }
 
 impl Ctx<'_, '_> {
@@ -229,6 +282,17 @@ impl Ctx<'_, '_> {
             return;
         }
         let name = tag.name().as_utf8_str().to_ascii_lowercase();
+        if self.skip_chrome && name != "head" && is_chrome(tag, &name, self.in_content > 0) {
+            return;
+        }
+        if name == "article" || is_main(tag, &name) {
+            self.in_content += 1;
+            self.flush();
+            self.children(h, depth);
+            self.flush();
+            self.in_content -= 1;
+            return;
+        }
         match name.as_str() {
             "head" => {
                 if let Some(t) =
@@ -452,6 +516,70 @@ pub fn convert(html: &str) -> Extracted {
 }
 
 pub fn convert_with(html: &str, img_mode: ImgMode<'_>) -> Extracted {
+    convert_opts(html, img_mode, false)
+}
+
+fn non_ws(s: &str) -> usize {
+    s.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// Below this much text, a `<main>` element is compared with the page without its chrome.
+const MIN_MAIN_CHARS: usize = 200;
+/// Below this much text, the cleaned page counts as empty and the whole page is kept.
+const MIN_KEPT_CHARS: usize = 50;
+
+/// Convert HTML. With `main_content`, only the page's content is kept: its `<main>` (or
+/// `role="main"`), else its only `<article>`, else the page without its chrome (see
+/// [`is_chrome`]). If that leaves almost nothing while the page has more, the whole page is
+/// kept with a warning. `Extracted::main_content` says which applied.
+pub fn convert_opts(html: &str, img_mode: ImgMode<'_>, main_content: bool) -> Extracted {
+    if !main_content {
+        return convert_raw(html, img_mode, Pick::Whole(false));
+    }
+    let mut picked = convert_raw(html, img_mode, Pick::Main);
+    if picked.main_content.is_none() || non_ws(&picked.content) < MIN_MAIN_CHARS {
+        let filtered = convert_raw(html, img_mode, Pick::Whole(true));
+        if picked.main_content.is_none() || non_ws(&filtered.content) > non_ws(&picked.content) * 2 {
+            picked = filtered;
+        }
+    }
+    if non_ws(&picked.content) < MIN_KEPT_CHARS {
+        let full = convert_raw(html, img_mode, Pick::Whole(false));
+        if non_ws(&full.content) > non_ws(&picked.content) * 2 {
+            let mut full = full;
+            full.main_content = Some("full_page");
+            full.warnings.push("no main content was found, so the whole page was kept (menus, header and footer included)".into());
+            return full;
+        }
+    }
+    picked
+}
+
+#[derive(Clone, Copy)]
+enum Pick {
+    /// Only the `<main>` element (or the only `<article>`); `main_content` stays `None` if none.
+    Main,
+    /// The whole document; `true` leaves out site chrome.
+    Whole(bool),
+}
+
+/// The page's main element: the first visible `<main>` / `role="main"`, else its only `<article>`.
+fn find_main(dom: &tl::VDom) -> Option<NodeHandle> {
+    let mut articles = Vec::new();
+    for (i, n) in dom.nodes().iter().enumerate() {
+        let Some(t) = n.as_tag() else { continue };
+        let name = t.name().as_utf8_str().to_ascii_lowercase();
+        if is_main(t, &name) && !is_chrome(t, &name, true) {
+            return Some(NodeHandle::new(i as u32));
+        }
+        if name == "article" {
+            articles.push(NodeHandle::new(i as u32));
+        }
+    }
+    (articles.len() == 1).then(|| articles[0])
+}
+
+fn convert_raw(html: &str, img_mode: ImgMode<'_>, pick: Pick) -> Extracted {
     let cleaned = strip_blocks(html);
     let mut ex = Extracted::default();
     let dom = match tl::parse(&cleaned, tl::ParserOptions::default()) {
@@ -474,9 +602,29 @@ pub fn convert_with(html: &str, img_mode: ImgMode<'_>) -> Extracted {
         img_mode,
         inline: Vec::new(),
         table: None,
+        skip_chrome: matches!(pick, Pick::Main | Pick::Whole(true)),
+        in_content: 0,
     };
-    for h in dom.children() {
-        ctx.node(h, 0);
+    match pick {
+        Pick::Main => {
+            let Some(main) = find_main(&dom) else { return ex };
+            // The title still comes from <head>.
+            if let Some(head) =
+                dom.nodes().iter().position(|n| n.as_tag().is_some_and(|t| t.name().as_utf8_str().eq_ignore_ascii_case("head")))
+            {
+                ctx.node(&NodeHandle::new(head as u32), 0);
+            }
+            ctx.node(&main, 0);
+            ex.main_content = Some("main_element");
+        }
+        Pick::Whole(skip) => {
+            for h in dom.children() {
+                ctx.node(h, 0);
+            }
+            if skip {
+                ex.main_content = Some("without_chrome");
+            }
+        }
     }
     ctx.flush();
     if ctx.images > 0 && matches!(ctx.img_mode, ImgMode::Off) {
@@ -505,6 +653,75 @@ mod tests {
         assert!(c.contains("```\ncode\n  x\n```"), "{c}");
         assert!(!c.contains("if(a"), "{c}");
     }
+    const BODY: &str = "Our quarterly results were strong across every region, with revenue up twelve percent and margins improving in all three product lines this year.";
+
+    fn site(main: &str) -> String {
+        format!(
+            "<html><head><title>Results</title></head><body>\
+             <header><a href=\"/\">Acme</a><nav><ul><li><a href=\"/a\">About</a></li><li><a href=\"/p\">Products</a></li></ul></nav></header>\
+             <div id=\"cookie-banner\">We use cookies. Accept all?</div><a class=\"skip-link\" href=\"#c\">Skip to content</a>\
+             {main}\
+             <aside>Popular posts: one, two, three</aside><div style=\"display: none\">hidden promo</div>\
+             <footer>© 2026 Acme. All rights reserved.</footer></body></html>"
+        )
+    }
+
+    fn chrome_free(c: &str) {
+        for junk in ["About", "Products", "cookies", "Skip to content", "Popular posts", "hidden promo", "All rights reserved"] {
+            assert!(!c.contains(junk), "{junk} should be gone: {c}");
+        }
+    }
+
+    #[test]
+    fn main_content_keeps_the_main_element() {
+        let html = site(&format!(
+            "<main><article><header><h1>Q3 results</h1><p>By Ana</p></header><p>{BODY}</p><footer>Tags: finance</footer></article></main>"
+        ));
+        let ex = convert_opts(&html, ImgMode::Off, true);
+        assert_eq!(ex.main_content, Some("main_element"));
+        assert_eq!(ex.title_hint.as_deref(), Some("Results"), "the title still comes from <head>");
+        chrome_free(&ex.content);
+        // An article's own header and footer are content.
+        assert!(
+            ex.content.contains("# Q3 results") && ex.content.contains("By Ana") && ex.content.contains("Tags: finance"),
+            "{}",
+            ex.content
+        );
+        // Off: the whole page, as before.
+        let all = convert_opts(&html, ImgMode::Off, false);
+        assert!(all.main_content.is_none() && all.content.contains("Products") && all.content.contains("All rights reserved"));
+    }
+
+    #[test]
+    fn main_content_without_markup_drops_the_chrome() {
+        let ex = convert_opts(&site(&format!("<div class=\"content\"><h1>Q3 results</h1><p>{BODY}</p></div>")), ImgMode::Off, true);
+        assert_eq!(ex.main_content, Some("without_chrome"));
+        chrome_free(&ex.content);
+        assert!(ex.content.contains(BODY));
+        // Two articles (a listing): no single main element, so the chrome is filtered instead.
+        let ex = convert_opts(&site(&format!("<article><p>{BODY}</p></article><article><p>{BODY}</p></article>")), ImgMode::Off, true);
+        assert_eq!(ex.main_content, Some("without_chrome"));
+        assert_eq!(ex.content.matches("quarterly").count(), 2);
+    }
+
+    #[test]
+    fn main_content_falls_back_to_the_whole_page() {
+        // An empty <main> (filled by script) and everything else in chrome: keep the page.
+        let html = format!("<body><main></main><nav><p>{BODY}</p><p>{BODY}</p></nav></body>");
+        let ex = convert_opts(&html, ImgMode::Off, true);
+        assert_eq!(ex.main_content, Some("full_page"));
+        assert!(ex.content.contains(BODY) && ex.warnings[0].contains("whole page"), "{ex:?}");
+        // A main element too small next to the filtered page is passed over.
+        let html = format!("<body><main><p>Hi</p></main><div><p>{BODY}</p><p>{BODY}</p></div></body>");
+        assert_eq!(convert_opts(&html, ImgMode::Off, true).main_content, Some("without_chrome"));
+    }
+
+    #[test]
+    fn closing_tags_with_space_before_the_bracket() {
+        let ex = convert("<body><ul><li><a href=\"#c\"\n>Skip</a\n  ></li></ul><div><p>Hello world</p></div></body>");
+        assert_eq!(ex.content, "- Skip\n\nHello world\n\n");
+    }
+
     #[test]
     fn entities() {
         assert_eq!(decode_entities("a &lt;b&gt; &#65;&#x42; &bogus; & c"), "a <b> AB &bogus; & c");

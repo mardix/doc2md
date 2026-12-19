@@ -125,7 +125,7 @@ The `anthropic` provider sends PDFs and images inline (base64), which covers pie
 
 ### The browser container
 
-- **Where:** headless Chrome runs in its own container (e.g. `chromedp/headless-shell` or `browserless`), reached over the DevTools protocol: `DOCVISION_BROWSER_URL=ws://browser:3000`. The Rust side uses `chromiumoxide`, behind a `web-render` build feature.
+- **Where:** headless Chrome runs in its own container (e.g. `chromedp/headless-shell` or `browserless`), reached over the DevTools protocol: `DOC2MD_BROWSER_URL=ws://browser:3000`. The Rust side uses `chromiumoxide`, behind a `web-render` build feature.
 - **Why its own container:** the service binary stays lean (Chrome is ~300 MB and memory-hungry), a crash or exploit stays out of the service process, and the browser can scale on its own and be restarted freely.
 - **Per request:** a fresh, isolated browser context (no shared cookies or storage), closed afterwards. Images, fonts and media are blocked unless they are being captured.
 - **Without the container:** URLs are fetched as plain HTML, as today.
@@ -185,7 +185,7 @@ The `anthropic` provider sends PDFs and images inline (base64), which covers pie
 
 #### The crawl store
 
-- **Where:** one permanent S3 location, set on the server: `DOCVISION_CRAWL_STORE=s3://bucket/crawls/`. S3 is required: without it, the crawl operations return `feature_not_configured`. A `destination` on the request can override it for one site.
+- **Where:** one permanent S3 location, set on the server: `DOC2MD_CRAWL_STORE=s3://bucket/crawls/`. S3 is required: without it, the crawl operations return `feature_not_configured`. A `destination` on the request can override it for one site.
 - **Layout:**
 
   ```
@@ -319,7 +319,7 @@ Changes to `convert` itself, so a single conversion and a crawled page return th
   ```json
   "search": {
     "keywords": ["install", "CLI", "proxy", "HTTPS_PROXY", "npm", "Homebrew", "setup", "installation"],
-    "entities": ["docvision CLI", "Node 20", "Windows", "macOS", "Linux", "HTTPS_PROXY"],
+    "entities": ["doc2md CLI", "Node 20", "Windows", "macOS", "Linux", "HTTPS_PROXY"],
     "questions": ["How do I install the CLI?", "How do I install behind a corporate proxy?",
                   "What Node version is required?", "Why does the installer fail with EACCES?"],
     "topics": ["installation", "networking"],
@@ -377,7 +377,7 @@ New HTTP route: `GET /_/jobs/{job_id}/pages.jsonl` (token required), a crawl run
 }
 ```
 
-- **What:** `headers` and `cookies` are sent with every request for the source; `query` is added to every URL fetched (on a crawl, links found on pages don't carry it, so it is re-added to each); `user_agent` replaces `docvision/<version>`. Rendered pages get the same headers and cookies.
+- **What:** `headers` and `cookies` are sent with every request for the source; `query` is added to every URL fetched (on a crawl, links found on pages don't carry it, so it is re-added to each); `user_agent` replaces `doc2md/<version>`. Rendered pages get the same headers and cookies.
 - **Only the source's hosts get them** (and the site's other hosts on a crawl, e.g. `www.` and the bare domain). Never third-party hosts (CDNs, analytics, widgets, images from other domains), and redirects to another host drop them. In the browser this is done per request by interception, not globally. Per-host settings (`"request": [{"host": …, "headers": …}]`) can come later.
 - **They are secrets,** handled like `llm_api_key`:
   - Stored encrypted with the job (async jobs and crawl resumes need them) and deleted with it.
@@ -385,7 +385,7 @@ New HTTP route: `GET /_/jobs/{job_id}/pages.jsonl` (token required), a crawl run
   - Never stored in snapshots or `page.json`.
   - `query` values are removed from URLs shown in results and rows.
 - **Rules:**
-  - Not allowed: `Host`, `Content-Length`, `Connection` and `x-docvision-*` (as for webhook headers).
+  - Not allowed: `Host`, `Content-Length`, `Connection` and `x-doc2md-*` (as for webhook headers).
   - Limits: e.g. 32 headers and 8 KiB in total.
   - HTTP(S) sources only (`400` for S3 and local files).
 - **Cache:** a hash of `request` is part of the cache key (the hash, never the values), so a page fetched with `Accept-Language: fr` or a login is never served to another request.
@@ -574,7 +574,7 @@ A receiver that handles `convert` handles `crawl` unchanged; it only needs to kn
 - **Credentials:** never forward the service's token or cookies, and never sign in to sites.
 
 **Legal and politeness**
-- **`robots.txt` and terms of service:** respect `robots.txt` by default, with a server-level setting to override it for sites you are allowed to fetch. Use an honest user agent (`docvision/<version>`).
+- **`robots.txt` and terms of service:** respect `robots.txt` by default, with a server-level setting to override it for sites you are allowed to fetch. Use an honest user agent (`doc2md/<version>`).
 - **Copyright and personal data:** fetched content belongs to the site owner and may contain personal data (GDPR). Snapshots and results are kept for the retention period.
 - **Rate limits per site:** a batch of URLs on one domain must not look like an attack.
 
@@ -584,7 +584,7 @@ A receiver that handles `convert` handles `crawl` unchanged; it only needs to kn
 - **Cookie banners** are mostly removed by `main_content`. Clicking "accept" automatically raises consent issues, so it is left out.
 - **Infinite scroll** needs the scroll cap.
 - **Pages change:** web sources need their own cache expiry (e.g. 1 hour), plus `cache: refresh`.
-- **Resources:** each browser tab uses ~100–300 MB. Renders need their own concurrency cap (e.g. `DOCVISION_BROWSER_CONCURRENCY=4`) that feeds the memory budget. A render costs 10–100× a plain fetch, hence `render: auto`.
+- **Resources:** each browser tab uses ~100–300 MB. Renders need their own concurrency cap (e.g. `DOC2MD_BROWSER_CONCURRENCY=4`) that feeds the memory budget. A render costs 10–100× a plain fetch, hence `render: auto`.
 - **Storage** grows quickly with images and crawls. Images stored once by hash help; a size cap per batch or crawl is still needed.
 - **What doesn't render:** canvas-drawn content, text inside images (use `ocr` with the screenshot), and cross-origin iframes such as embedded videos and widgets.
 

@@ -5,7 +5,7 @@
 pub mod fixtures;
 pub mod mock;
 
-use docvisionllm::config::{Config, Vars};
+use doc2md::config::{Config, Vars};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,14 +16,14 @@ pub struct TestServer {
     pub url: String,
     pub client: reqwest::Client,
     pub dir: PathBuf,
-    pub app: Arc<docvisionllm::App>,
+    pub app: Arc<doc2md::App>,
     pub mock: Arc<mock::MockState>,
     pub mock_url: String,
     pub shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 pub fn temp_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("docvision-test-{tag}-{}", uuid::Uuid::now_v7()));
+    let d = std::env::temp_dir().join(format!("doc2md-test-{tag}-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -31,15 +31,15 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 pub fn base_vars(dir: &std::path::Path, mock_url: &str) -> Vars {
     let mut v = Vars::new();
     for (k, val) in [
-        ("DOCVISION_TOKEN", TOKEN),
-        ("DOCVISION_DATA_DIR", dir.to_str().unwrap()),
-        ("DOCVISION_LLM_PROVIDER", "openai"),
-        ("DOCVISION_LLM_BASE_URL", mock_url),
-        ("DOCVISION_LLM_MODEL", "mock-model"),
-        ("DOCVISION_LLM_API_KEY", "sk-mock-secret"),
-        ("DOCVISION_LLM_MAX_OUTPUT_TOKENS", "8000"),
-        ("DOCVISION_MEMORY_BUDGET", "512MiB"),
-        ("DOCVISION_LOG_FORMAT", "text"),
+        ("DOC2MD_TOKEN", TOKEN),
+        ("DOC2MD_DATA_DIR", dir.to_str().unwrap()),
+        ("DOC2MD_LLM_PROVIDER", "openai"),
+        ("DOC2MD_LLM_BASE_URL", mock_url),
+        ("DOC2MD_LLM_MODEL", "mock-model"),
+        ("DOC2MD_LLM_API_KEY", "sk-mock-secret"),
+        ("DOC2MD_LLM_MAX_OUTPUT_TOKENS", "8000"),
+        ("DOC2MD_MEMORY_BUDGET", "512MiB"),
+        ("DOC2MD_LOG_FORMAT", "text"),
     ] {
         v.insert(k.to_string(), val.to_string());
     }
@@ -74,10 +74,10 @@ pub async fn server_full(
     tweak(&mut vars);
     let mut cfg = Config::from_vars(&vars).unwrap();
     tweak_cfg(&mut cfg);
-    let running = docvisionllm::start(cfg).await.unwrap();
+    let running = doc2md::start(cfg).await.unwrap();
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    let router = docvisionllm::router(running.app.clone());
+    let router = doc2md::router(running.app.clone());
     tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
     TestServer {
         url: format!("http://{addr}"),

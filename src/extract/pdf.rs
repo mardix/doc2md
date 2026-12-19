@@ -227,7 +227,7 @@ pub fn native_pages(bytes: &[u8], max_pages: u32) -> Result<Vec<(u32, String, bo
     }
     let pages = doc.get_pages();
     if pages.len() as u32 > max_pages {
-        return Err(super::ExtractError::TooLarge(format!("PDF has {} pages; exceeds DOCVISION_MAX_PDF_PAGES ({max_pages})", pages.len())));
+        return Err(super::ExtractError::TooLarge(format!("PDF has {} pages; exceeds DOC2MD_MAX_PDF_PAGES ({max_pages})", pages.len())));
     }
     let mut out = Vec::with_capacity(pages.len());
     for (num, id) in pages {
@@ -352,7 +352,7 @@ async fn split(l: &Llm<'_>, att: &Att, ranges: &[(u32, u32)]) -> Option<Vec<Arc<
         let paths = match l.app.cpu.run(move || split_pdf(&src, first, &rs, &dir)).await {
             Ok(Ok(p)) => p,
             Ok(Err(e)) => {
-                tracing::debug!(target: "docvisionllm::pdf", error = %e, "PDF not split; sending it whole");
+                tracing::debug!(target: "doc2md::pdf", error = %e, "PDF not split; sending it whole");
                 return None;
             }
             Err(_) => return None,
@@ -599,7 +599,7 @@ pub async fn run(
     let (total, exact) =
         count.ok_or_else(|| AppError::new(422, "corrupt_document", "not a readable PDF (no page tree)").stage("extraction"))?;
     if total > max_pages {
-        return Err(AppError::new(413, "too_many_pages", format!("PDF has {total} pages; exceeds DOCVISION_MAX_PDF_PAGES ({max_pages})"))
+        return Err(AppError::new(413, "too_many_pages", format!("PDF has {total} pages; exceeds DOC2MD_MAX_PDF_PAGES ({max_pages})"))
             .stage("extraction"));
     }
     let mut ex = super::Extracted {
@@ -954,7 +954,7 @@ mod tests {
         let outline = doc.add_object(dictionary! {"Type" => "Outlines"});
         let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => root, "Outlines" => outline});
         doc.trailer.set("Root", catalog);
-        let dir = std::env::temp_dir().join(format!("docvision-split-{}", uuid::Uuid::now_v7()));
+        let dir = std::env::temp_dir().join(format!("doc2md-split-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("src.pdf");
         doc.save(&src).unwrap();

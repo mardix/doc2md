@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::SeqCst;
 
 async fn anthropic_server() -> TestServer {
     server_with(None, None, |v| {
-        v.insert("DOCVISION_LLM_PROVIDER".into(), "anthropic".into());
+        v.insert("DOC2MD_LLM_PROVIDER".into(), "anthropic".into());
     })
     .await
 }

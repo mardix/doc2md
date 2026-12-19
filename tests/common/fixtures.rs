@@ -413,3 +413,110 @@ pub fn pdf_with_images() -> Vec<u8> {
     doc.save_to(&mut out).unwrap();
     out
 }
+
+/// DOCX with a merged header cell (`gridSpan`), a vertically merged cell (`vMerge`), a
+/// footnote and an endnote.
+pub fn docx_merged_and_notes() -> Vec<u8> {
+    let cell = |t: &str, props: &str| format!(r#"<w:tc><w:tcPr>{props}</w:tcPr><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>"#);
+    let row = |cells: &[String]| format!("<w:tr>{}</w:tr>", cells.concat());
+    let table = format!(
+        "<w:tbl>{}{}{}</w:tbl>",
+        row(&[cell("Region", ""), cell("2025", r#"<w:gridSpan w:val="2"/>"#), cell("Notes", "")]),
+        row(&[cell("North", r#"<w:vMerge w:val="restart"/>"#), cell("H1", ""), cell("H2", ""), cell("ok", "")]),
+        row(&[cell("", "<w:vMerge/>"), cell("10", ""), cell("20", ""), cell("late", "")]),
+    );
+    let body = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Revenue grew</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> as forecast</w:t></w:r><w:r><w:endnoteReference w:id="2"/></w:r><w:r><w:t>.</w:t></w:r></w:p>{table}"#
+    );
+    let doc = format!(r#"<?xml version="1.0"?><w:document {W}><w:body>{body}</w:body></w:document>"#);
+    let foot = format!(
+        r#"<?xml version="1.0"?><w:footnotes {W}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>Source: annual</w:t></w:r><w:r><w:t xml:space="preserve"> filing.</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let end = format!(
+        r#"<?xml version="1.0"?><w:endnotes {W}><w:endnote w:id="2"><w:p><w:r><w:t>Audited in March.</w:t></w:r></w:p></w:endnote></w:endnotes>"#
+    );
+    zip(&[("[Content_Types].xml", "<Types/>".into()), ("word/document.xml", doc), ("word/footnotes.xml", foot), ("word/endnotes.xml", end)])
+}
+
+/// XLSX whose cells use number formats: a built-in date, a custom date, a percentage,
+/// currency, a time, and a merged title row.
+pub fn xlsx_formats(date1904: bool) -> Vec<u8> {
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="{}"/><sheets><sheet name="Orders" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+        u8::from(date1904)
+    );
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+    // cellXfs: 0 General, 1 built-in date (14), 2 custom date, 3 percent (10), 4 currency, 5 time (20)
+    let styles = r#"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="dd/mm/yyyy;@"/><numFmt numFmtId="165" formatCode="&quot;$&quot;#,##0.00"/></numFmts><cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" xfId="0"/><xf numFmtId="14" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" xfId="0" applyNumberFormat="1"/><xf numFmtId="10" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" xfId="0" applyNumberFormat="1"/><xf numFmtId="20" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
+    let s = |r: &str, t: &str| format!(r#"<c r="{r}" t="inlineStr"><is><t>{t}</t></is></c>"#);
+    let n = |r: &str, st: u8, v: &str| format!(r#"<c r="{r}" s="{st}"><v>{v}</v></c>"#);
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:F3"/><sheetData><row r="1">{}{}{}{}{}{}</row><row r="2">{}{}{}{}{}{}</row><row r="3">{}{}</row></sheetData><mergeCells count="1"><mergeCell ref="A3:B3"/></mergeCells></worksheet>"#,
+        s("A1", "Ordered"),
+        s("B1", "Shipped"),
+        s("C1", "Discount"),
+        s("D1", "Total"),
+        s("E1", "At"),
+        s("F1", "Qty"),
+        n("A2", 1, "46096"),
+        n("B2", 2, "46097"),
+        n("C2", 3, "0.125"),
+        n("D2", 4, "1234.5"),
+        n("E2", 5, "0.6875"),
+        n("F2", 0, "0.30000000000000004"),
+        s("A3", "Merged note"),
+        n("C3", 3, "1"),
+    );
+    zip(&[
+        ("[Content_Types].xml", "<Types/>".into()),
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", rels.into()),
+        ("xl/styles.xml", styles.into()),
+        ("xl/worksheets/sheet1.xml", sheet),
+    ])
+}
+
+pub fn csv() -> Vec<u8> {
+    b"name;city;amount\r\nAna;\"Paris; France\";1,5\r\nBo;Oslo;2\r\n".to_vec()
+}
+
+/// An email: multipart/alternative body and a PDF attachment.
+pub fn eml() -> Vec<u8> {
+    "From: Ana <ana@example.com>\r\n\
+To: team@example.com\r\n\
+Subject: =?utf-8?Q?Launch_plan_=E2=9C=88?=\r\n\
+Date: Tue, 15 Dec 2026 10:00:00 +0000\r\n\
+Message-ID: <x@example.com>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=b1\r\n\
+\r\n\
+--b1\r\n\
+Content-Type: multipart/alternative; boundary=b2\r\n\
+\r\n\
+--b2\r\n\
+Content-Type: text/plain\r\n\
+\r\n\
+We launch on Monday.\r\n\
+--b2\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<html><body><h2>Timeline</h2><p>We launch on <b>Monday</b>.</p></body></html>\r\n\
+--b2--\r\n\
+--b1\r\n\
+Content-Type: application/pdf\r\n\
+Content-Disposition: attachment; filename=\"plan.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+JVBERi0xLjQK\r\n\
+--b1--\r\n"
+        .as_bytes()
+        .to_vec()
+}
+
+pub fn rtf() -> Vec<u8> {
+    br"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0 Arial;}}{\info{\title Memo}}\pard Dear team, the {\b budget} was approved.\par
+\trowd\cellx2000\cellx4000\pard\intbl Item\cell Cost\cell\row
+\trowd\cellx2000\cellx4000\pard\intbl Caf\'e9\cell 12\cell\row
+\pard Thanks.\par}"
+        .to_vec()
+}

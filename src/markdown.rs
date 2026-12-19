@@ -30,6 +30,9 @@ pub struct ChunkRange {
     /// Bytes of the previous chunk repeated at the start of this one (`chunk_overlap`).
     /// `start..end` stays contiguous; the served text is `start - overlap..end`.
     pub overlap: usize,
+    /// For a chunk that starts inside a table or a record: the table's header rows, or the
+    /// `**Row N**` line (a range of the content), repeated before its text.
+    pub label: Option<(usize, usize)>,
     pub headings: Vec<String>,
     pub tokens: u32,
     pub span: Option<(SpanKind, u32, u32)>,
@@ -168,6 +171,7 @@ fn split(content: &str, target_tokens: u32, segments: &[Segment]) -> (TextStats,
                 start: *start,
                 end,
                 overlap: 0,
+                label: None,
                 headings: std::mem::replace(ctx, next_ctx),
                 tokens: est_tokens(*chars),
                 span: span_for(segments, *start, end),
@@ -356,6 +360,74 @@ pub fn apply_overlap(content: &str, chunks: &mut [ChunkRange], overlap_tokens: u
     }
 }
 
+fn is_separator_row(t: &str) -> bool {
+    t.starts_with('|') && t.contains('-') && t.bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t' | b'\r' | b'\n'))
+}
+
+fn is_record_label(line: &str) -> bool {
+    line.trim_end()
+        .strip_prefix("**Row ")
+        .and_then(|r| r.strip_suffix("**"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Tables and records of the content as `(start, end of the label, end)`. The label is what
+/// names the values below it: a table's header and separator rows, or a `**Row N**` line.
+fn labelled_blocks(content: &str) -> Vec<(usize, usize, usize)> {
+    let mut out: Vec<(usize, usize, usize)> = Vec::new();
+    let (mut open, mut open_is_table, mut in_fence) = (false, false, false);
+    let mut prev_row: Option<usize> = None;
+    let mut pos = 0;
+    for line in content.split_inclusive('\n') {
+        let start = pos;
+        pos += line.len();
+        let t = line.trim_start();
+        let fence = t.starts_with("```") || t.starts_with("~~~");
+        in_fence ^= fence;
+        if fence || in_fence {
+            (open, prev_row) = (false, None);
+            continue;
+        }
+        let is_row = t.starts_with('|');
+        open &= if open_is_table { is_row } else { !t.is_empty() };
+        if open {
+            if let Some(b) = out.last_mut() {
+                b.2 = pos;
+            }
+        } else if let Some(header) = prev_row.filter(|_| is_separator_row(t)) {
+            out.push((header, pos, pos));
+            (open, open_is_table) = (true, true);
+        } else if is_record_label(line) {
+            out.push((start, pos, pos));
+            (open, open_is_table) = (true, false);
+        }
+        prev_row = is_row.then_some(start);
+    }
+    out
+}
+
+/// Give every chunk that starts inside a table the table's header rows, and every chunk that
+/// starts inside a record its `**Row N**` line, so its values are never without their names.
+/// Call after [`apply_overlap`]. Labels longer than a whole chunk are not repeated.
+pub fn repeat_labels(content: &str, chunks: &mut [ChunkRange], target_tokens: u32) {
+    let blocks = labelled_blocks(content);
+    let inside = |pos: usize| {
+        let i = blocks.partition_point(|b| b.2 <= pos);
+        blocks.get(i).filter(|b| b.0 < pos).map(|b| (b.0, b.1.min(pos)))
+    };
+    for c in chunks {
+        let mut begin = c.start - c.overlap;
+        // An overlap that starts in the middle of a row or value has no use here.
+        if inside(begin).is_some() && !content[..begin].ends_with('\n') {
+            c.overlap = 0;
+            begin = c.start;
+        }
+        let chars = |a: usize, b: usize| content[a..b].chars().count() as u64;
+        c.label = inside(begin).filter(|&(a, b)| est_tokens(chars(a, b)) <= target_tokens);
+        c.tokens = est_tokens(chars(begin, c.end) + c.label.map_or(0, |(a, b)| chars(a, b)));
+    }
+}
+
 /// Serializes chunks by materializing text from ranges only at serialization time.
 pub struct ChunksSer<'a> {
     pub content: &'a str,
@@ -368,7 +440,7 @@ impl Serialize for ChunksSer<'_> {
         #[derive(Serialize)]
         struct C<'a> {
             index: usize,
-            content: &'a str,
+            content: std::borrow::Cow<'a, str>,
             headings: &'a [String],
             #[serde(skip_serializing_if = "Option::is_none")]
             source_span: Option<Span>,
@@ -384,9 +456,13 @@ impl Serialize for ChunksSer<'_> {
         }
         let mut seq = s.serialize_seq(Some(self.chunks.len()))?;
         for (i, c) in self.chunks.iter().enumerate() {
+            let text = self.content[c.start - c.overlap..c.end].trim_matches('\n');
             seq.serialize_element(&C {
                 index: i,
-                content: self.content[c.start - c.overlap..c.end].trim_matches('\n'),
+                content: match c.label {
+                    Some((a, b)) => format!("{}{text}", &self.content[a..b]).into(),
+                    None => text.into(),
+                },
                 headings: &c.headings,
                 source_span: c.span.map(|(kind, from, to)| Span { kind, from, to }),
                 tokens: c.tokens,
@@ -501,6 +577,59 @@ mod tests {
         assert_eq!(chunks[0].overlap, 0);
         // Contiguous base ranges are unchanged.
         assert_eq!(chunks[0].end, chunks[1].start);
+    }
+
+    /// Chunk texts as served, with and without overlap.
+    fn served(md: &str, target: u32, overlap: u32) -> Vec<String> {
+        let (_, mut chunks) = analyze(md, target, &[]);
+        apply_overlap(md, &mut chunks, overlap, &[]);
+        repeat_labels(md, &mut chunks, target);
+        let v = serde_json::to_value(ChunksSer { content: md, chunks: &chunks }).unwrap();
+        for c in v.as_array().unwrap() {
+            let text = c["content"].as_str().unwrap();
+            let est = est_tokens(text.chars().count() as u64) as i64;
+            assert!((c["tokens"].as_i64().unwrap() - est).abs() <= 1, "tokens count the repeated label");
+        }
+        v.as_array().unwrap().iter().map(|c| c["content"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn chunks_inside_a_table_repeat_its_header() {
+        let mut md = String::from("# Data\n\nIntro.\n\n| id | name |\n| --- | :-: |\n");
+        for i in 0..200 {
+            md.push_str(&format!("| {i} | n{i} |\n"));
+        }
+        md.push_str("\nAfter the table, some closing words that stand on their own.\n");
+        for overlap in [0, 3, 15] {
+            let chunks = served(&md, 100, overlap);
+            assert!(chunks.len() > 5);
+            for c in &chunks[1..] {
+                assert!(c.starts_with("| id | name |\n| --- | :-: |\n| "), "overlap {overlap}: {c}");
+                assert_eq!(c.matches("| id |").count(), 1, "{c}");
+            }
+        }
+        // Not inside a table: code that looks like one, and text after one.
+        let code = format!("```\n| a | b |\n| - | - |\n{}```\n", "| 1 | 2 |\n".repeat(200));
+        assert!(served(&code, 100, 0)[1..].iter().all(|c| !c.contains("| a |")));
+        let text = "| a |\n| --- |\n| 1 |\n\n".to_string() + &"word word word word word word word word\n\n".repeat(50);
+        assert!(served(&text, 32, 0)[1..].iter().all(|c| c.starts_with("word")));
+    }
+
+    #[test]
+    fn records_stay_whole_and_labelled() {
+        let mut md = String::new();
+        for i in 1..=60 {
+            md.push_str(&format!("**Row {i}**\n- name: person {i}\n- city: Oslo\n- note: some words here\n\n"));
+        }
+        for overlap in [0, 5, 15] {
+            for c in served(&md, 100, overlap) {
+                assert!(c.starts_with("**Row "), "{c}");
+            }
+        }
+        // A record longer than a chunk is split, and each part says which row it belongs to.
+        let wide = format!("**Row 7**\n{}\n", "- column: a value of some length\n".repeat(100));
+        let chunks = served(&wide, 50, 0);
+        assert!(chunks.len() > 3 && chunks.iter().all(|c| c.starts_with("**Row 7**\n- column")), "{chunks:?}");
     }
 
     #[test]

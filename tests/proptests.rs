@@ -1,7 +1,7 @@
 //! Property tests: chunking never loses or reorders content; DSN parsing round-trips.
 
-use docvisionllm::markdown::{analyze, apply_overlap, normalize};
-use docvisionllm::source::parse_s3;
+use doc2md::markdown::{analyze, apply_overlap, normalize};
+use doc2md::source::parse_s3;
 use proptest::prelude::*;
 
 fn markdown_line() -> impl Strategy<Value = String> {

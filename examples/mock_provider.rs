@@ -2,7 +2,7 @@
 //!
 //! MOCK_ADDR=127.0.0.1:9099 MOCK_LATENCY_MS=2000-8000 MOCK_P429=0 MOCK_P5XX=0 MOCK_MAX_INFLIGHT=0 \
 //!   cargo run --release --example mock_provider
-//! Point the service at it: DOCVISION_LLM_BASE_URL=http://127.0.0.1:9099/v1 DOCVISION_LLM_MODEL=mock-model.
+//! Point the service at it: DOC2MD_LLM_BASE_URL=http://127.0.0.1:9099/v1 DOC2MD_LLM_MODEL=mock-model.
 //! Counters: GET /stats.
 
 #[path = "../tests/common/mock.rs"]

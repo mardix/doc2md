@@ -8,12 +8,8 @@ pub fn check_pixels(path: &Path, max_pixels: u64) -> Result<(u64, u64), AppError
     let size = imagesize::size(path).map_err(|_| AppError::new(422, "corrupt_document", "unreadable image header").stage("extraction"))?;
     let (w, h) = (size.width as u64, size.height as u64);
     if w.saturating_mul(h) > max_pixels {
-        return Err(AppError::new(
-            413,
-            "image_too_large",
-            format!("image is {w}x{h}; exceeds DOCVISION_MAX_DECODED_PIXELS ({max_pixels})"),
-        )
-        .stage("extraction"));
+        return Err(AppError::new(413, "image_too_large", format!("image is {w}x{h}; exceeds DOC2MD_MAX_DECODED_PIXELS ({max_pixels})"))
+            .stage("extraction"));
     }
     Ok((w, h))
 }

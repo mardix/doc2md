@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Wait before each attempt, in units of `DOCVISION_WEBHOOK_RETRY_BASE` (default 30 s):
+/// Wait before each attempt, in units of `DOC2MD_WEBHOOK_RETRY_BASE` (default 30 s):
 /// 0, 30 s, 2 min, 10 min, 20 min, 30 min => 6 attempts over ~1 hour.
 pub const SCHEDULE: [u32; 6] = [0, 1, 4, 20, 40, 60];
 
@@ -31,7 +31,7 @@ pub fn validate(w: &WebhookSpec) -> Result<(), AppError> {
     for (k, v) in &w.headers {
         let bad = reqwest::header::HeaderName::from_bytes(k.as_bytes()).is_err() || reqwest::header::HeaderValue::from_str(v).is_err();
         if bad
-            || k.to_ascii_lowercase().starts_with("x-docvision-")
+            || k.to_ascii_lowercase().starts_with("x-doc2md-")
             || k.eq_ignore_ascii_case("content-length")
             || k.eq_ignore_ascii_case("host")
         {
@@ -319,7 +319,7 @@ async fn deliver(app: Arc<App>, job_id: String, request_id: String, spec: Webhoo
     app.writer.send(WriteOp::Webhook(row.clone()));
     let Some(payload) = body_for(&app, &eid, &job_id, &request_id, &spec, &path).await else {
         row.status = "failed".into();
-        row.last_error = Some("result unavailable or larger than DOCVISION_MAX_RESULT_BYTES".into());
+        row.last_error = Some("result unavailable or larger than DOC2MD_MAX_RESULT_BYTES".into());
         app.writer.send(WriteOp::Webhook(row));
         return;
     };
@@ -351,7 +351,7 @@ async fn attempts(
         for (k, v) in &spec.headers {
             rb = rb.header(k, v);
         }
-        rb = rb.header("content-type", "application/json").header("x-docvision-event-id", eid).header("x-docvision-timestamp", &ts);
+        rb = rb.header("content-type", "application/json").header("x-doc2md-event-id", eid).header("x-doc2md-timestamp", &ts);
         if let Some(secret) = &spec.secret {
             let sig = match &payload {
                 Payload::Bytes(b) => Some(sign(secret, &ts, b)),
@@ -361,7 +361,7 @@ async fn attempts(
                 }
             };
             if let Some(sig) = sig {
-                rb = rb.header("x-docvision-signature", sig);
+                rb = rb.header("x-doc2md-signature", sig);
             }
         }
         let body = match &payload {
@@ -398,7 +398,7 @@ async fn attempts(
                 true
             }
         };
-        tracing::info!(target: "docvisionllm::webhook", job_id = %job_id, attempt = row.attempts, status = %row.status, elapsed_ms = started.elapsed().as_millis() as u64, "webhook attempt");
+        tracing::info!(target: "doc2md::webhook", job_id = %job_id, attempt = row.attempts, status = %row.status, elapsed_ms = started.elapsed().as_millis() as u64, "webhook attempt");
         if spec.fire_and_forget {
             // Send and forget: one attempt; any HTTP response counts, its status is not checked.
             row.status = if row.last_http_status.is_some() { "sent" } else { "failed" }.into();

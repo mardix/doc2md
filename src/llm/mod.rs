@@ -236,7 +236,7 @@ pub fn base64_file_stream(path: PathBuf) -> impl Stream<Item = std::io::Result<B
     })
 }
 
-pub const B64_PLACEHOLDER: &str = "__DOCVISION_BASE64__";
+pub const B64_PLACEHOLDER: &str = "__DOC2MD_BASE64__";
 
 /// Build a request body: the serialized JSON with the placeholder replaced by a streamed
 /// base64 encoding of `path`. No base64 copy of the document is ever held in memory.

@@ -60,7 +60,7 @@ pub async fn run(app: Arc<App>, mut shutdown: watch::Receiver<bool>) {
             .await
             .unwrap_or(0);
         if removed > 0 {
-            tracing::info!(target: "docvisionllm::retention", removed, "retention removed expired files");
+            tracing::info!(target: "doc2md::retention", removed, "retention removed expired files");
         }
     }
 }
@@ -70,7 +70,7 @@ mod tests {
     use super::*;
     #[test]
     fn sweeps_only_old_files() {
-        let dir = std::env::temp_dir().join(format!("docvision-ret-{}", uuid::Uuid::now_v7()));
+        let dir = std::env::temp_dir().join(format!("doc2md-ret-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.json"), b"x").unwrap();
         assert_eq!(sweep_dir(&dir, Duration::from_secs(3600)), 0);

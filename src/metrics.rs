@@ -104,45 +104,45 @@ impl Metrics {
         let g = |o: &mut String, n: &str, v: i64| {
             let _ = writeln!(o, "{n} {v}");
         };
-        g(&mut o, "docvision_queue_depth{lane=\"normal\"}", self.queue_normal.load(Relaxed));
-        g(&mut o, "docvision_queue_depth{lane=\"low\"}", self.queue_low.load(Relaxed));
-        g(&mut o, "docvision_memory_permits_used_kib", self.memory_permits_used_kib.load(Relaxed));
-        g(&mut o, "docvision_cpu_pool_busy", self.cpu_busy.load(Relaxed));
-        g(&mut o, "docvision_db_writer_batches_total", self.writer_batches.load(Relaxed) as i64);
-        g(&mut o, "docvision_db_writer_ops_total", self.writer_ops.load(Relaxed) as i64);
-        g(&mut o, "docvision_db_writer_last_batch_size", self.writer_last_batch.load(Relaxed) as i64);
-        g(&mut o, "docvision_db_writer_lag_ms", self.writer_lag_ms.load(Relaxed) as i64);
-        g(&mut o, "docvision_db_writer_dropped_total", self.writer_dropped.load(Relaxed) as i64);
-        g(&mut o, "docvision_cache_hits_total", self.cache_hits.load(Relaxed) as i64);
-        g(&mut o, "docvision_cache_misses_total", self.cache_misses.load(Relaxed) as i64);
-        g(&mut o, "docvision_singleflight_joins_total", self.singleflight_joins.load(Relaxed) as i64);
-        g(&mut o, "docvision_bytes_fetched_total", self.bytes_fetched.load(Relaxed) as i64);
+        g(&mut o, "doc2md_queue_depth{lane=\"normal\"}", self.queue_normal.load(Relaxed));
+        g(&mut o, "doc2md_queue_depth{lane=\"low\"}", self.queue_low.load(Relaxed));
+        g(&mut o, "doc2md_memory_permits_used_kib", self.memory_permits_used_kib.load(Relaxed));
+        g(&mut o, "doc2md_cpu_pool_busy", self.cpu_busy.load(Relaxed));
+        g(&mut o, "doc2md_db_writer_batches_total", self.writer_batches.load(Relaxed) as i64);
+        g(&mut o, "doc2md_db_writer_ops_total", self.writer_ops.load(Relaxed) as i64);
+        g(&mut o, "doc2md_db_writer_last_batch_size", self.writer_last_batch.load(Relaxed) as i64);
+        g(&mut o, "doc2md_db_writer_lag_ms", self.writer_lag_ms.load(Relaxed) as i64);
+        g(&mut o, "doc2md_db_writer_dropped_total", self.writer_dropped.load(Relaxed) as i64);
+        g(&mut o, "doc2md_cache_hits_total", self.cache_hits.load(Relaxed) as i64);
+        g(&mut o, "doc2md_cache_misses_total", self.cache_misses.load(Relaxed) as i64);
+        g(&mut o, "doc2md_singleflight_joins_total", self.singleflight_joins.load(Relaxed) as i64);
+        g(&mut o, "doc2md_bytes_fetched_total", self.bytes_fetched.load(Relaxed) as i64);
         if let Some(rss) = rss_bytes() {
-            g(&mut o, "docvision_process_rss_bytes", rss as i64);
+            g(&mut o, "doc2md_process_rss_bytes", rss as i64);
         }
         for e in self.rpc_total.iter() {
-            let _ = writeln!(o, "docvision_rpc_total{{operation=\"{}\",status=\"{}\"}} {}", e.key().0, e.key().1, e.value().load(Relaxed));
+            let _ = writeln!(o, "doc2md_rpc_total{{operation=\"{}\",status=\"{}\"}} {}", e.key().0, e.key().1, e.value().load(Relaxed));
         }
         for e in self.jobs_by_state.iter() {
-            let _ = writeln!(o, "docvision_jobs{{state=\"{}\"}} {}", e.key(), e.value().load(Relaxed));
+            let _ = writeln!(o, "doc2md_jobs{{state=\"{}\"}} {}", e.key(), e.value().load(Relaxed));
         }
         for (name, map) in [
-            ("docvision_provider_inflight", &self.provider_inflight),
-            ("docvision_provider_aimd_ceiling", &self.provider_ceiling),
-            ("docvision_provider_breaker_open", &self.provider_breaker_open),
+            ("doc2md_provider_inflight", &self.provider_inflight),
+            ("doc2md_provider_aimd_ceiling", &self.provider_ceiling),
+            ("doc2md_provider_breaker_open", &self.provider_breaker_open),
         ] {
             for e in map.iter() {
                 let _ = writeln!(o, "{name}{{provider=\"{}\"}} {}", e.key(), e.value().load(Relaxed));
             }
         }
         for e in self.provider_429.iter() {
-            let _ = writeln!(o, "docvision_provider_429_total{{provider=\"{}\"}} {}", e.key(), e.value().load(Relaxed));
+            let _ = writeln!(o, "doc2md_provider_429_total{{provider=\"{}\"}} {}", e.key(), e.value().load(Relaxed));
         }
         for e in self.provider_latency.iter() {
-            e.value().render(&mut o, "docvision_provider_latency_ms", &format!("provider=\"{}\"", e.key()));
+            e.value().render(&mut o, "doc2md_provider_latency_ms", &format!("provider=\"{}\"", e.key()));
         }
         for e in self.conversion_ms.iter() {
-            e.value().render(&mut o, "docvision_conversion_duration_ms", &format!("format=\"{}\"", e.key()));
+            e.value().render(&mut o, "doc2md_conversion_duration_ms", &format!("format=\"{}\"", e.key()));
         }
         o
     }

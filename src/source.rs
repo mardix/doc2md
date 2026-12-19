@@ -23,6 +23,10 @@ pub enum Format {
     Ods,
     Odp,
     Epub,
+    Csv,
+    Json,
+    Eml,
+    Rtf,
     Pdf,
     Png,
     Jpeg,
@@ -42,6 +46,10 @@ impl Format {
             Format::Ods => "ods",
             Format::Odp => "odp",
             Format::Epub => "epub",
+            Format::Csv => "csv",
+            Format::Json => "json",
+            Format::Eml => "eml",
+            Format::Rtf => "rtf",
             Format::Pdf => "pdf",
             Format::Png => "png",
             Format::Jpeg => "jpeg",
@@ -51,8 +59,9 @@ impl Format {
     pub fn is_image(self) -> bool {
         matches!(self, Format::Png | Format::Jpeg | Format::Webp)
     }
+    /// Readable as it is (text operations accept it without `convert`).
     pub fn is_text(self) -> bool {
-        matches!(self, Format::Markdown | Format::Text)
+        matches!(self, Format::Markdown | Format::Text | Format::Csv | Format::Json)
     }
     pub fn mime(self) -> &'static str {
         match self {
@@ -232,7 +241,7 @@ impl FetchRequest {
             let lower = k.to_ascii_lowercase();
             if reqwest::header::HeaderName::from_bytes(k.as_bytes()).is_err()
                 || reqwest::header::HeaderValue::from_str(v).is_err()
-                || lower.starts_with("x-docvision-")
+                || lower.starts_with("x-doc2md-")
                 || ["host", "content-length", "connection", "transfer-encoding", "upgrade", "te"].contains(&lower.as_str())
             {
                 return bad(format!("request header `{k}` is not allowed"));
@@ -359,7 +368,7 @@ fn build_http_client(follow: bool) -> reqwest::Client {
         .use_rustls_tls()
         .connect_timeout(std::time::Duration::from_secs(10))
         .read_timeout(std::time::Duration::from_secs(60))
-        .user_agent(concat!("docvision/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("doc2md/", env!("CARGO_PKG_VERSION")))
         .redirect(policy)
         .build()
         .expect("http client")
@@ -421,7 +430,7 @@ pub struct FetchCtx<'a> {
 }
 
 fn too_large(max: u64) -> AppError {
-    AppError::new(413, "input_too_large", format!("source exceeds DOCVISION_MAX_INPUT_BYTES ({max} bytes)")).stage("fetch")
+    AppError::new(413, "input_too_large", format!("source exceeds DOC2MD_MAX_INPUT_BYTES ({max} bytes)")).stage("fetch")
 }
 
 /// Pseudo-filesystems expose the process environment (secrets), kernel settings and devices:
@@ -548,7 +557,7 @@ const CFB: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 /// distinguish Markdown from plain text, which have no signature).
 pub fn sniff(path: &Path, name_hint: &str) -> Result<Format, AppError> {
     let mut f = std::fs::File::open(path).map_err(|_| AppError::internal("cannot open staged file"))?;
-    let mut head = [0u8; 512];
+    let mut head = vec![0u8; 8192]; // email headers are long
     let n = read_up_to(&mut f, &mut head);
     sniff_bytes(
         &head[..n],
@@ -579,6 +588,29 @@ fn read_up_to(r: &mut impl Read, buf: &mut [u8]) -> usize {
     n
 }
 
+/// An email message without a `.eml` name: it starts with a header line, and its first
+/// headers include a sender, a subject or date, and a transport header.
+fn looks_like_email(head: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&head[..head.len().min(8192)]).to_ascii_lowercase();
+    let first = text.lines().next().unwrap_or("");
+    let header_line =
+        first.split_once(':').is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    let has = |h: &str| text.starts_with(h) || text.contains(&format!("\n{h}"));
+    header_line
+        && has("from:")
+        && (has("subject:") || has("date:"))
+        && (has("message-id:") || has("received:") || has("mime-version:") || has("return-path:"))
+}
+
+/// Starts like an object (`{"`, `{}`) or a list of them.
+fn looks_like_json(t: &str) -> bool {
+    let obj = |t: &str| t.strip_prefix('{').is_some_and(|r| r.trim_start().starts_with(['"', '}']));
+    obj(t) || t.strip_prefix('[').is_some_and(|r| obj(r.trim_start()))
+}
+
+/// Bytes looked at to tell text formats apart.
+const SNIFF_TEXT: usize = 512;
+
 pub fn sniff_bytes(
     head: &[u8],
     name_hint: &str,
@@ -593,6 +625,9 @@ pub fn sniff_bytes(
     }
     if head.starts_with(b"%PDF-") {
         return Ok(Format::Pdf);
+    }
+    if head.starts_with(b"{\\rtf") {
+        return Ok(Format::Rtf);
     }
     if head.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Ok(Format::Png);
@@ -633,6 +668,19 @@ pub fn sniff_bytes(
         }
         return Err(unsupported("unsupported ZIP-based format"));
     }
+    // Text formats that may use another character set than UTF-8, so they come before the UTF-8
+    // check, but after the binary signatures (an .xlsx saved as .csv is still an .xlsx).
+    let lower = name_hint.to_ascii_lowercase();
+    if lower.ends_with(".eml") || looks_like_email(head) {
+        return Ok(Format::Eml);
+    }
+    if lower.ends_with(".csv") || lower.ends_with(".tsv") || lower.ends_with(".tab") {
+        return Ok(Format::Csv);
+    }
+    if [".json", ".jsonl", ".ndjson", ".geojson"].iter().any(|e| lower.ends_with(e)) {
+        return Ok(Format::Json);
+    }
+    let head = &head[..head.len().min(SNIFF_TEXT)];
     // Text: must be UTF-8 (allowing a truncated trailing sequence in the sniff window).
     let text = match std::str::from_utf8(head) {
         Ok(t) => t,
@@ -649,7 +697,10 @@ pub fn sniff_bytes(
     if t.starts_with("<?xml") && t.contains("<html") {
         return Ok(Format::Html);
     }
-    let lower = name_hint.to_ascii_lowercase();
+    // API responses rarely have a file name.
+    if !lower.ends_with(".txt") && looks_like_json(&t) {
+        return Ok(Format::Json);
+    }
     if lower.ends_with(".md") || lower.ends_with(".markdown") {
         return Ok(Format::Markdown);
     }
@@ -698,6 +749,22 @@ mod tests {
         assert_eq!(sb(b"<!DOCTYPE html><p>", "x").unwrap(), Format::Html);
         assert_eq!(sb(b"# hi", "a.md").unwrap(), Format::Markdown);
         assert_eq!(sb(b"hi", "a.pdf").unwrap(), Format::Text);
+        assert_eq!(sb(br"{\rtf1\ansi hi}", "x").unwrap(), Format::Rtf);
+        assert_eq!(sb(b"a,b\n1,2\n", "data.CSV").unwrap(), Format::Csv);
+        assert_eq!(sb(b"a\tb\n", "data.tsv").unwrap(), Format::Csv);
+        assert_eq!(sb(b"Jos\xe9,M\xfcnchen\n", "latin1.csv").unwrap(), Format::Csv, "not UTF-8 is fine for CSV");
+        assert_eq!(sb(b"PK\x03\x04", "book.csv").unwrap_err().status, 422, "a ZIP named .csv is a ZIP");
+        assert_eq!(sb(b"\x89PNG\r\n\x1a\n", "a.csv").unwrap(), Format::Png);
+        assert_eq!(sb(b"1\n", "a.jsonl").unwrap(), Format::Json);
+        assert_eq!(sb(b"[\n  { \"a\": 1 }]", "orders").unwrap(), Format::Json);
+        assert_eq!(sb(b"{\"a\": 1}", "notes.txt").unwrap(), Format::Text);
+        assert_eq!(sb(b"[link](x) {y}", "x").unwrap(), Format::Text);
+        assert_eq!(sb(b"a,b\n1,2\n", "data.txt").unwrap(), Format::Text, "CSV only by name");
+        let mail = b"Received: by mx\r\nFrom: a@b.c\r\nSubject: Hi\r\n\r\nBody";
+        assert_eq!(sb(mail, "message").unwrap(), Format::Eml);
+        assert_eq!(sb(b"anything", "saved.eml").unwrap(), Format::Eml);
+        assert_eq!(sb(b"Notes\nFrom: Ana\nSubject: plans\n", "notes.txt").unwrap(), Format::Text, "a note is not an email");
+        assert_eq!(sb(b"From: Ana\nSubject: plans\n\nhi", "x").unwrap(), Format::Text, "no transport header");
         assert_eq!(sb(b"\x00\x01\x02", "a").unwrap_err().status, 415);
         assert_eq!(sb(b"\x89PNG\r\n\x1a\nxxxx", "a").unwrap(), Format::Png);
         let names = || Some(vec!["[Content_Types].xml".to_string(), "word/document.xml".to_string()]);

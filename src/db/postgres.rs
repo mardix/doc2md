@@ -4,5 +4,5 @@
 
 /// URL of the PostgreSQL instance used by the shared repository contract suite, if any.
 pub fn contract_test_url() -> Option<String> {
-    std::env::var("DOCVISION_TEST_POSTGRES_URL").ok().filter(|s| !s.is_empty())
+    std::env::var("DOC2MD_TEST_POSTGRES_URL").ok().filter(|s| !s.is_empty())
 }

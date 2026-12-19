@@ -1,5 +1,5 @@
 //! `crawl`: follow a site's links and convert every page like `convert` (same options, same
-//! fields), saving one JSON Lines row per page in the crawl store (`DOCVISION_CRAWL_STORE`),
+//! fields), saving one JSON Lines row per page in the crawl store (`DOC2MD_CRAWL_STORE`),
 //! organized by site:
 //!
 //! ```text
@@ -97,7 +97,7 @@ impl Store {
     pub fn open(cfg: &str) -> Result<Store, AppError> {
         let bad = |m: String| AppError::new(500, "crawl_store_invalid", m);
         if cfg.starts_with('/') {
-            std::fs::create_dir_all(cfg).map_err(|e| bad(format!("DOCVISION_CRAWL_STORE: {}", e.kind())))?;
+            std::fs::create_dir_all(cfg).map_err(|e| bad(format!("DOC2MD_CRAWL_STORE: {}", e.kind())))?;
             let os = object_store::local::LocalFileSystem::new_with_prefix(cfg).map_err(|e| bad(e.to_string()))?;
             return Ok(Store {
                 os: Arc::new(os),
@@ -107,8 +107,8 @@ impl Store {
             });
         }
         let (base, q) = cfg.split_once('?').map(|(a, b)| (a, format!("?{b}"))).unwrap_or((cfg, String::new()));
-        let loc = source::parse_s3(&format!("{}/.keep{q}", base.trim_end_matches('/')))
-            .map_err(|e| bad(format!("DOCVISION_CRAWL_STORE: {e}")))?;
+        let loc =
+            source::parse_s3(&format!("{}/.keep{q}", base.trim_end_matches('/'))).map_err(|e| bad(format!("DOC2MD_CRAWL_STORE: {e}")))?;
         let prefix = loc.key.strip_suffix(".keep").unwrap_or("").to_string();
         let (os, _) = result::s3_store(&loc).map_err(bad)?;
         let shown = source::sanitize(base).trim_end_matches('/').to_string();
@@ -150,7 +150,7 @@ fn store(app: &App) -> Result<Store, AppError> {
         .cfg
         .crawl_store
         .as_deref()
-        .ok_or_else(|| AppError::bad_request("feature_not_configured", "crawling needs a crawl store (DOCVISION_CRAWL_STORE)"))?;
+        .ok_or_else(|| AppError::bad_request("feature_not_configured", "crawling needs a crawl store (DOC2MD_CRAWL_STORE)"))?;
     Store::open(cfg)
 }
 
@@ -250,7 +250,7 @@ struct Robots {
 }
 
 impl Robots {
-    /// The groups for `*` and for docvision apply.
+    /// The groups for `*` and for doc2md apply.
     fn parse(txt: &str) -> Robots {
         let mut r = Robots::default();
         let (mut agents, mut in_rules) = (Vec::<String>::new(), false);
@@ -258,7 +258,7 @@ impl Robots {
             let line = line.split('#').next().unwrap_or("").trim();
             let Some((k, v)) = line.split_once(':') else { continue };
             let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-            let applies = |a: &[String]| a.iter().any(|a| a == "*" || a.contains("docvision"));
+            let applies = |a: &[String]| a.iter().any(|a| a == "*" || a.contains("doc2md"));
             match k.as_str() {
                 "user-agent" => {
                     if in_rules {
@@ -448,6 +448,7 @@ pub async fn crawl(app: &Arc<App>, ctx: &ReqCtx, payload: Value, options: Value)
         created_at: ctx.created_at,
         enqueued: Instant::now(),
         enrich_deadline: None,
+        template: None,
     });
     tokio::spawn(run_crawl(app.clone(), spec, start, store, run));
     Ok(crate::rpc::ok("crawl", &ctx.request_id, 202, &json!({"status": "running", "job_id": job_id, "site": site})))
@@ -466,6 +467,8 @@ struct Ctx {
     run_file: tokio::sync::Mutex<tokio::fs::File>,
     /// Earliest time of the next fetch (robots.txt crawl delay).
     next_fetch: tokio::sync::Mutex<tokio::time::Instant>,
+    /// Blocks repeated across this site's pages (`main_content`).
+    template: Option<Arc<crate::boiler::SiteTemplate>>,
 }
 
 impl Ctx {
@@ -566,6 +569,7 @@ async fn run_crawl(app: Arc<App>, spec: Arc<JobSpec>, start: Url, store: Store, 
         run: run.clone(),
         robots,
         run_file: tokio::sync::Mutex::new(file),
+        template: opts.main_content.then(Default::default),
         next_fetch: tokio::sync::Mutex::new(tokio::time::Instant::now()),
     });
 
@@ -675,6 +679,7 @@ async fn page(cx: &Ctx, url: Url, depth: u32, attempt: u32) -> Outcome {
         created_at: cx.spec.created_at,
         enqueued: Instant::now(),
         enrich_deadline: None,
+        template: cx.template.clone(),
     });
     let acct = Arc::new(Accounting::new(cx.spec.request_id.clone(), Some(app.writer.clone())));
     let res = async {
@@ -731,7 +736,7 @@ async fn save(
     let row = match result::write_result(Vec::new(), app.cfg.max_result_bytes, &head, src, &tail) {
         Ok((_, _, row)) => row,
         Err(e) => {
-            tracing::warn!(target: "docvisionllm::crawl", url = %url, error = %e, "page row could not be written");
+            tracing::warn!(target: "doc2md::crawl", url = %url, error = %e, "page row could not be written");
             return;
         }
     };
@@ -750,7 +755,7 @@ async fn save(
     }
     .await;
     if let Err(e) = saved {
-        tracing::warn!(target: "docvisionllm::crawl", url = %url, error = %e.message, "page could not be saved");
+        tracing::warn!(target: "doc2md::crawl", url = %url, error = %e.message, "page could not be saved");
         cx.run.failed.fetch_add(1, Relaxed);
         return;
     }
@@ -860,7 +865,7 @@ async fn finish(
     let mut bytes = serde_json::to_vec(&result).unwrap_or_default();
     bytes.push(b'\n');
     if tokio::fs::write(&path, &bytes).await.is_err() {
-        tracing::error!(target: "docvisionllm::crawl", job_id = %job_id, "crawl result could not be written");
+        tracing::error!(target: "doc2md::crawl", job_id = %job_id, "crawl result could not be written");
     }
     let error_json = eb.as_ref().and_then(|e| serde_json::to_string(e).ok());
     let terminal = vec![

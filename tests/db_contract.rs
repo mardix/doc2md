@@ -1,9 +1,9 @@
 //! Repository contract suite: runs against SQLite always and against PostgreSQL when
-//! built with `--features postgres` and `DOCVISION_TEST_POSTGRES_URL` is set.
+//! built with `--features postgres` and `DOC2MD_TEST_POSTGRES_URL` is set.
 
-use docvisionllm::db::{Db, EventRow, HistoryFilter, JobRow, RequestFinish, RequestRow, WebhookRow, WriteOp, now_ms};
-use docvisionllm::metrics::Metrics;
-use docvisionllm::writer::Writer;
+use doc2md::db::{Db, EventRow, HistoryFilter, JobRow, RequestFinish, RequestRow, WebhookRow, WriteOp, now_ms};
+use doc2md::metrics::Metrics;
+use doc2md::writer::Writer;
 use std::sync::Arc;
 
 fn job(id: &str, state: &str) -> JobRow {
@@ -158,7 +158,7 @@ async fn contract(url: &str) {
 
 #[tokio::test]
 async fn sqlite_contract() {
-    let dir = std::env::temp_dir().join(format!("docvision-contract-{}", uuid::Uuid::now_v7()));
+    let dir = std::env::temp_dir().join(format!("doc2md-contract-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     contract(&format!("sqlite://{}?mode=rwc", dir.join("c.sqlite").display())).await;
 }
@@ -166,8 +166,8 @@ async fn sqlite_contract() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_contract() {
-    match docvisionllm::db::postgres::contract_test_url() {
+    match doc2md::db::postgres::contract_test_url() {
         Some(url) => contract(&url).await,
-        None => eprintln!("DOCVISION_TEST_POSTGRES_URL not set; skipping PostgreSQL contract suite"),
+        None => eprintln!("DOC2MD_TEST_POSTGRES_URL not set; skipping PostgreSQL contract suite"),
     }
 }

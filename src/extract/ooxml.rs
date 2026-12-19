@@ -1,11 +1,13 @@
 //! DOCX, XLSX and PPTX via streaming `quick-xml` over lazily read ZIP entries.
 //! Macros and external relationships are never executed or fetched.
 
+use super::records::{Header, write_record};
 use super::{
     Extracted, Limits, Package, XResult, attr, attr_q, capacity_hint, read_dc_title, read_rels, resolve, write_row, write_separator,
     write_table, xml_reader,
 };
 use crate::markdown::{Segment, SpanKind};
+use crate::rpc::TableFormat;
 use quick_xml::events::Event;
 use std::collections::HashMap;
 use std::path::Path;
@@ -106,6 +108,57 @@ fn docx_numbering(pkg: &mut Package) -> XResult<HashMap<(String, u32), bool>> {
     Ok(out)
 }
 
+/// Footnote or endnote texts by id (`word/footnotes.xml` / `word/endnotes.xml`); separator
+/// notes are left out. Paragraphs of a note are joined with spaces.
+fn docx_notes(pkg: &mut Package, part: &str) -> XResult<HashMap<String, String>> {
+    let mut notes = HashMap::new();
+    pkg.with_entry(part, |r| {
+        let mut x = xml_reader(r);
+        let mut buf = Vec::new();
+        let mut cur: Option<(String, String)> = None;
+        let mut in_text = false;
+        loop {
+            let ev = x.read_event_into(&mut buf)?;
+            match ev {
+                Event::Start(ref e) if matches!(e.local_name().as_ref(), b"footnote" | b"endnote") => {
+                    let kind = attr(e, b"type").unwrap_or_default();
+                    cur = attr(e, b"id").filter(|_| kind.is_empty() || kind == "normal").map(|id| (id, String::new()));
+                }
+                Event::Start(ref e) if e.local_name().as_ref() == b"t" => in_text = true,
+                Event::Empty(ref e) | Event::Start(ref e) if matches!(e.local_name().as_ref(), b"tab" | b"br") => {
+                    if let Some((_, t)) = cur.as_mut() {
+                        t.push(' ');
+                    }
+                }
+                ev @ (Event::Text(_) | Event::GeneralRef(_)) if in_text => {
+                    if let Some((_, t)) = cur.as_mut() {
+                        t.push_str(&super::xml_text(&ev));
+                    }
+                }
+                Event::End(ref e) => match e.local_name().as_ref() {
+                    b"t" => in_text = false,
+                    b"p" => {
+                        if let Some((_, t)) = cur.as_mut() {
+                            t.push(' ');
+                        }
+                    }
+                    b"footnote" | b"endnote" => {
+                        if let Some((id, t)) = cur.take() {
+                            notes.insert(id, t.split_whitespace().collect::<Vec<_>>().join(" "));
+                        }
+                    }
+                    _ => {}
+                },
+                Event::Eof => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+        Ok(())
+    })?;
+    Ok(notes)
+}
+
 #[derive(Default)]
 struct Para {
     text: String,
@@ -129,6 +182,8 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
     let mut out = String::with_capacity(capacity_hint(path, 2));
     let mut images = 0usize;
     let extract_images = limits.extract_images;
+    // Footnote and endnote references in reading order: (is endnote, id).
+    let mut note_refs: Vec<(bool, String)> = Vec::new();
     let found = pkg.with_entry("word/document.xml", |r| {
         let mut x = xml_reader(r);
         let mut buf = Vec::new();
@@ -142,6 +197,8 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
         let mut link: Option<(Option<String>, String)> = None; // (url, text)
         let mut ordinals: HashMap<(String, u32), u32> = HashMap::new();
         let mut image_alt: Option<String> = None;
+        // Columns a table cell spans (`w:gridSpan`).
+        let mut cell_span = 1usize;
         loop {
             let ev = x.read_event_into(&mut buf)?;
             match ev {
@@ -205,6 +262,22 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
                         b"tc" if !empty => {
                             if let Some(t) = tables.last_mut() {
                                 t.cell = Some(String::new());
+                            }
+                            cell_span = 1;
+                        }
+                        b"gridSpan" => cell_span = attr(e, b"val").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 64),
+                        // A note reference becomes `[^n]`, numbered in reading order.
+                        b"footnoteReference" | b"endnoteReference" if para.is_some() => {
+                            let end = e.local_name().as_ref() == b"endnoteReference";
+                            if let Some(id) = attr(e, b"id") {
+                                let n = match note_refs.iter().position(|r| *r == (end, id.clone())) {
+                                    Some(i) => i + 1,
+                                    None => {
+                                        note_refs.push((end, id));
+                                        note_refs.len()
+                                    }
+                                };
+                                run_text.push_str(&format!("[^{n}]"));
                             }
                         }
                         _ => {}
@@ -290,6 +363,8 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
                             && let (Some(c), Some(row)) = (t.cell.take(), t.rows.last_mut())
                         {
                             row.push(c);
+                            // A merged cell keeps the following cells under their own headers.
+                            row.extend(std::iter::repeat_n(String::new(), cell_span - 1));
                         }
                     }
                     b"tbl" => {
@@ -321,6 +396,21 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
     })?;
     if found.is_none() {
         return Err(super::ExtractError::Corrupt("DOCX is missing word/document.xml".into()));
+    }
+    // Footnotes and endnotes as Markdown footnotes after the text.
+    if !note_refs.is_empty() {
+        let foot = docx_notes(&mut pkg, "word/footnotes.xml")?;
+        let end = docx_notes(&mut pkg, "word/endnotes.xml")?;
+        if !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        for (i, (is_end, id)) in note_refs.iter().enumerate() {
+            let text = if *is_end { end.get(id) } else { foot.get(id) };
+            if let Some(t) = text.filter(|t| !t.is_empty()) {
+                out.push_str(&format!("[^{}]: {t}\n", i + 1));
+            }
+        }
+        out.push('\n');
     }
     if images > 0 && !extract_images {
         ex.warnings.push(format!("{images} embedded image(s) or drawing(s) were not transcribed"));
@@ -399,16 +489,59 @@ fn shared_strings(pkg: &mut Package) -> XResult<SharedStrings> {
     Ok(out)
 }
 
+/// Number format of each cell style (`<c s="N">` indexes `cellXfs`); `None` = General.
+fn cell_formats(pkg: &mut Package) -> XResult<Vec<Option<super::numfmt::NumFmt>>> {
+    use super::numfmt;
+    let mut custom: HashMap<u32, String> = HashMap::new();
+    let mut xf_ids: Vec<u32> = Vec::new();
+    pkg.with_entry("xl/styles.xml", |r| {
+        let mut x = xml_reader(r);
+        let mut buf = Vec::new();
+        let mut in_xfs = false;
+        loop {
+            match x.read_event_into(&mut buf)? {
+                Event::Start(e) | Event::Empty(e) => match e.local_name().as_ref() {
+                    b"numFmt" => {
+                        if let (Some(id), Some(code)) = (attr(&e, b"numFmtId").and_then(|v| v.parse().ok()), attr(&e, b"formatCode")) {
+                            custom.insert(id, code);
+                        }
+                    }
+                    b"cellXfs" => in_xfs = true,
+                    b"xf" if in_xfs => xf_ids.push(attr(&e, b"numFmtId").and_then(|v| v.parse().ok()).unwrap_or(0)),
+                    _ => {}
+                },
+                Event::End(e) if e.local_name().as_ref() == b"cellXfs" => in_xfs = false,
+                Event::Eof => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+        Ok(())
+    })?;
+    Ok(xf_ids
+        .into_iter()
+        .map(|id| {
+            let code = custom.get(&id).map(String::as_str).or_else(|| numfmt::builtin(id))?;
+            Some(numfmt::parse(code)).filter(|f| *f != numfmt::NumFmt::General)
+        })
+        .collect())
+}
+
 pub fn xlsx(path: &Path, limits: &Limits) -> XResult<Extracted> {
     let mut pkg = Package::open(path, limits)?;
     let strings = shared_strings(&mut pkg)?;
+    let formats = cell_formats(&mut pkg)?;
     let rels = read_rels(&mut pkg, "xl/_rels/workbook.xml.rels")?;
     let mut sheets: Vec<(String, String)> = Vec::new();
+    let mut date1904 = false;
     pkg.with_entry("xl/workbook.xml", |r| {
         let mut x = xml_reader(r);
         let mut buf = Vec::new();
         loop {
             match x.read_event_into(&mut buf)? {
+                Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"workbookPr" => {
+                    date1904 = attr(&e, b"date1904").is_some_and(|v| v == "1" || v == "true");
+                }
                 Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"sheet" => {
                     let name = attr(&e, b"name").unwrap_or_default();
                     if let Some((target, _)) = attr_q(&e, b"r:id").and_then(|id| rels.get(&id)) {
@@ -437,12 +570,17 @@ pub fn xlsx(path: &Path, limits: &Limits) -> XResult<Extracted> {
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut cols: Option<usize> = None;
         let mut wrote_header = false;
+        // `table_format: records`: the header row (with its number), then one record per row.
+        let mut header: Option<(Vec<String>, Header, usize)> = None;
+        let mut records = 0usize;
         pkg.with_entry(part, |r| {
             let mut x = xml_reader(r);
             let mut buf = Vec::new();
             let mut row: Vec<String> = Vec::new();
+            let mut row_no = 0usize;
             let mut col = 0usize;
             let mut ty = String::new();
+            let mut style = 0usize;
             let mut val = String::new();
             let mut in_v = false;
             let mut has_formula = false;
@@ -451,11 +589,13 @@ pub fn xlsx(path: &Path, limits: &Limits) -> XResult<Extracted> {
                     Event::Start(e) => match e.local_name().as_ref() {
                         b"row" => {
                             row.clear();
+                            row_no = attr(&e, b"r").and_then(|v| v.parse().ok()).unwrap_or(row_no + 1);
                             col = 0;
                         }
                         b"c" => {
                             col = attr(&e, b"r").and_then(|r| col_index(&r)).unwrap_or(col);
                             ty = attr(&e, b"t").unwrap_or_default();
+                            style = attr(&e, b"s").and_then(|v| v.parse().ok()).unwrap_or(0);
                             val.clear();
                             has_formula = false;
                         }
@@ -487,6 +627,17 @@ pub fn xlsx(path: &Path, limits: &Limits) -> XResult<Extracted> {
                                         "FALSE".into()
                                     }
                                 }
+                                // Numbers: shown with the cell's format (dates, %, currency).
+                                "" | "n" => {
+                                    let v = std::mem::take(&mut val);
+                                    match formats.get(style).and_then(Option::as_ref) {
+                                        Some(f) if !v.is_empty() => super::numfmt::format(&v, f, date1904),
+                                        _ if !v.is_empty() => {
+                                            v.trim().parse::<f64>().map(|n| super::numfmt::general(n, v.trim())).unwrap_or(v)
+                                        }
+                                        _ => v,
+                                    }
+                                }
                                 _ => std::mem::take(&mut val),
                             };
                             if has_formula && text.is_empty() {
@@ -503,6 +654,18 @@ pub fn xlsx(path: &Path, limits: &Limits) -> XResult<Extracted> {
                         b"row" if row.iter().any(|c| !c.trim().is_empty()) => {
                             while row.last().is_some_and(|c| c.trim().is_empty()) {
                                 row.pop();
+                            }
+                            if limits.table_format == TableFormat::Records {
+                                match &header {
+                                    None => header = Some((row.clone(), Header::new(&row), row_no)),
+                                    Some((_, names, first)) => {
+                                        write_record(&mut out, row_no.saturating_sub(*first).max(1), names, &row);
+                                        records += 1;
+                                    }
+                                }
+                                row.clear();
+                                buf.clear();
+                                continue;
                             }
                             match cols {
                                 Some(n) => {
@@ -525,7 +688,11 @@ pub fn xlsx(path: &Path, limits: &Limits) -> XResult<Extracted> {
             }
             Ok(())
         })?;
-        if wrote_header {
+        if let Some((cells, ..)) = header {
+            if records == 0 {
+                write_table(&mut out, &[cells]);
+            }
+        } else if wrote_header {
             out.push('\n');
         } else if rows.is_empty() {
             out.push_str("_(empty sheet)_\n\n");

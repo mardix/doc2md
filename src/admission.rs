@@ -72,7 +72,7 @@ impl Admission {
         let m = match format {
             None => self.mult.ooxml,
             Some(Format::Pdf) => self.mult.pdf,
-            Some(Format::Xlsx | Format::Ods) => self.mult.xlsx,
+            Some(Format::Xlsx | Format::Ods | Format::Csv | Format::Json) => self.mult.xlsx,
             Some(Format::Docx | Format::Pptx | Format::Odt | Format::Odp | Format::Epub) => self.mult.ooxml,
             Some(f) if f.is_image() => self.mult.image,
             Some(_) => self.mult.text,

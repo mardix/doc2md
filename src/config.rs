@@ -115,10 +115,50 @@ pub struct Config {
 pub type Vars = BTreeMap<String, String>;
 
 fn var(vars: &Vars, name: &str) -> Option<String> {
-    vars.get(&format!("DOCVISION_{name}")).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    vars.get(&format!("DOC2MD_{name}")).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-/// `DOCVISION_CRAWL_STORE`: an `s3://` location, or a folder (relative paths are resolved from
+/// Settings were named `DOCVISION_*` before. One that is still set under its old name only would
+/// be ignored (a lost encryption key makes stored jobs unreadable), so it stops startup.
+fn reject_old_names(vars: &Vars) -> Result<(), String> {
+    let old: Vec<&str> = vars
+        .iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .filter_map(|(k, _)| k.strip_prefix("DOCVISION_"))
+        .filter(|name| !vars.contains_key(&format!("DOC2MD_{name}")))
+        .collect();
+    if old.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = old.iter().map(|n| format!("DOCVISION_{n}")).collect();
+    Err(format!("settings are now named DOC2MD_* instead of DOCVISION_*; rename: {}", names.join(", ")))
+}
+
+/// The default SQLite file. One from before the rename (`docvision.sqlite`) is taken over.
+fn sqlite_file(data_dir: &std::path::Path) -> Result<PathBuf, String> {
+    let (old, new) = (data_dir.join("docvision.sqlite"), data_dir.join("doc2md.sqlite"));
+    if !old.exists() {
+        return Ok(new);
+    }
+    if new.exists() {
+        return Err(format!(
+            "both {} (the name before the rename) and {} exist; keep the one to use as doc2md.sqlite and move the other away",
+            old.display(),
+            new.display()
+        ));
+    }
+    // The main file goes last, so an interrupted move is finished on the next start.
+    for suffix in ["-wal", "-shm", ""] {
+        let from = data_dir.join(format!("docvision.sqlite{suffix}"));
+        if from.exists() {
+            std::fs::rename(&from, data_dir.join(format!("doc2md.sqlite{suffix}")))
+                .map_err(|e| format!("cannot rename {} to doc2md.sqlite{suffix}: {e}", from.display()))?;
+        }
+    }
+    Ok(new)
+}
+
+/// `DOC2MD_CRAWL_STORE`: an `s3://` location, or a folder (relative paths are resolved from
 /// the working directory). A folder is created now, so a bad one stops startup with a clear message.
 fn crawl_store(vars: &Vars) -> Result<Option<String>, String> {
     let Some(v) = var(vars, "CRAWL_STORE") else { return Ok(None) };
@@ -126,16 +166,13 @@ fn crawl_store(vars: &Vars) -> Result<Option<String>, String> {
         return Ok(Some(v));
     }
     if v.contains("://") {
-        return Err("DOCVISION_CRAWL_STORE must be an s3:// location or a folder".into());
+        return Err("DOC2MD_CRAWL_STORE must be an s3:// location or a folder".into());
     }
-    let dir = std::env::current_dir().map_err(|e| format!("DOCVISION_CRAWL_STORE: {e}"))?.join(&v);
+    let dir = std::env::current_dir().map_err(|e| format!("DOC2MD_CRAWL_STORE: {e}"))?.join(&v);
     std::fs::create_dir_all(&dir).map_err(|e| {
-        format!(
-            "DOCVISION_CRAWL_STORE: cannot create {} ({e}); use a folder this process can write to, such as ./data/crawls",
-            dir.display()
-        )
+        format!("DOC2MD_CRAWL_STORE: cannot create {} ({e}); use a folder this process can write to, such as ./data/crawls", dir.display())
     })?;
-    let dir = std::fs::canonicalize(&dir).map_err(|e| format!("DOCVISION_CRAWL_STORE: {e}"))?;
+    let dir = std::fs::canonicalize(&dir).map_err(|e| format!("DOC2MD_CRAWL_STORE: {e}"))?;
     Ok(Some(dir.display().to_string()))
 }
 
@@ -175,7 +212,7 @@ pub fn parse_bytes(s: &str) -> Result<u64, String> {
 
 fn get<T>(vars: &Vars, name: &str, default: T, parse: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
     match var(vars, name) {
-        Some(v) => parse(&v).map_err(|e| format!("DOCVISION_{name}: {e}")),
+        Some(v) => parse(&v).map_err(|e| format!("DOC2MD_{name}: {e}")),
         None => Ok(default),
     }
 }
@@ -202,10 +239,10 @@ pub fn memory_limit() -> u64 {
     1 << 30
 }
 
-/// The default LLM, from `DOCVISION_LLM_*` (same names as the request's `llm_*` options).
-/// `DOCVISION_LLM_PROVIDER` defaults to `openai`; `openai` and `gemini` use their public
-/// endpoints, any other name is an OpenAI-compatible API and needs `DOCVISION_LLM_BASE_URL`.
-/// The LLM is configured once `DOCVISION_LLM_MODEL` has a value.
+/// The default LLM, from `DOC2MD_LLM_*` (same names as the request's `llm_*` options).
+/// `DOC2MD_LLM_PROVIDER` defaults to `openai`; `openai` and `gemini` use their public
+/// endpoints, any other name is an OpenAI-compatible API and needs `DOC2MD_LLM_BASE_URL`.
+/// The LLM is configured once `DOC2MD_LLM_MODEL` has a value.
 fn load_providers(vars: &Vars) -> Result<BTreeMap<String, ProviderConfig>, String> {
     let p = |f: &str| var(vars, &format!("LLM_{f}"));
     let mut out = BTreeMap::new();
@@ -225,11 +262,11 @@ fn load_providers(vars: &Vars) -> Result<BTreeMap<String, ProviderConfig>, Strin
     });
     if base_url.is_empty() {
         return Err(format!(
-            "DOCVISION_LLM_BASE_URL is required for provider `{name}` (only openai, gemini and anthropic have a built-in endpoint)"
+            "DOC2MD_LLM_BASE_URL is required for provider `{name}` (only openai, gemini and anthropic have a built-in endpoint)"
         ));
     }
     let n32 = |f: &str, d: u32| -> Result<u32, String> {
-        p(f).map(|v| v.parse().map_err(|_| format!("DOCVISION_LLM_{f}: invalid number"))).unwrap_or(Ok(d))
+        p(f).map(|v| v.parse().map_err(|_| format!("DOC2MD_LLM_{f}: invalid number"))).unwrap_or(Ok(d))
     };
     out.insert(
         name.clone(),
@@ -262,13 +299,16 @@ impl Config {
     }
 
     pub fn from_vars(vars: &Vars) -> Result<Config, String> {
-        let token = var(vars, "TOKEN").ok_or("DOCVISION_TOKEN is required (run scripts/setup-env.sh)")?;
+        reject_old_names(vars)?;
+        let token = var(vars, "TOKEN").ok_or("DOC2MD_TOKEN is required (run scripts/setup-env.sh)")?;
         if token.len() < 6 {
-            return Err("DOCVISION_TOKEN must be at least 6 characters".into());
+            return Err("DOC2MD_TOKEN must be at least 6 characters".into());
         }
         let data_dir = PathBuf::from(var(vars, "DATA_DIR").unwrap_or_else(|| "./data".into()));
-        let database_url =
-            var(vars, "DATABASE_URL").unwrap_or_else(|| format!("sqlite://{}?mode=rwc", data_dir.join("docvision.sqlite").display()));
+        let database_url = match var(vars, "DATABASE_URL") {
+            Some(url) => url,
+            None => format!("sqlite://{}?mode=rwc", sqlite_file(&data_dir)?.display()),
+        };
         let encryption_key = match var(vars, "ENCRYPTION_KEY") {
             Some(k) => {
                 use base64::Engine;
@@ -276,7 +316,7 @@ impl Config {
                     .decode(&k)
                     .ok()
                     .filter(|b| b.len() == 32)
-                    .ok_or("DOCVISION_ENCRYPTION_KEY must be 32 bytes, base64-encoded")?;
+                    .ok_or("DOC2MD_ENCRYPTION_KEY must be 32 bytes, base64-encoded")?;
                 let mut a = [0u8; 32];
                 a.copy_from_slice(&bytes);
                 a
@@ -291,7 +331,7 @@ impl Config {
                 let pct: f64 = num(v.trim_end_matches('%'))?;
                 (memory_limit() as f64 * pct / 100.0) as u64
             }
-            Some(v) => parse_bytes(&v).map_err(|e| format!("DOCVISION_MEMORY_BUDGET: {e}"))?,
+            Some(v) => parse_bytes(&v).map_err(|e| format!("DOC2MD_MEMORY_BUDGET: {e}"))?,
             None => mem_default,
         };
         let max_input_bytes = get(vars, "MAX_INPUT_BYTES", 200 << 20, parse_bytes)?;
@@ -336,13 +376,13 @@ impl Config {
             max_crawls: get(vars, "MAX_CRAWLS", 2, num)?,
         };
         if cfg.browser_concurrency == 0 || cfg.max_crawls == 0 {
-            return Err("DOCVISION_BROWSER_CONCURRENCY and DOCVISION_MAX_CRAWLS must be > 0".into());
+            return Err("DOC2MD_BROWSER_CONCURRENCY and DOC2MD_MAX_CRAWLS must be > 0".into());
         }
         if cfg.queue_depth == 0 || cfg.max_concurrent_jobs == 0 {
-            return Err("DOCVISION_QUEUE_DEPTH and DOCVISION_MAX_CONCURRENT_JOBS must be > 0".into());
+            return Err("DOC2MD_QUEUE_DEPTH and DOC2MD_MAX_CONCURRENT_JOBS must be > 0".into());
         }
         if cfg.memory_budget < (1 << 20) {
-            return Err("DOCVISION_MEMORY_BUDGET must be at least 1 MiB".into());
+            return Err("DOC2MD_MEMORY_BUDGET must be at least 1 MiB".into());
         }
         Ok(cfg)
     }
@@ -368,33 +408,61 @@ mod tests {
     #[test]
     fn default_llm() {
         let mut v = Vars::new();
-        v.insert("DOCVISION_TOKEN".into(), "0123456789abcdef0".into());
-        v.insert("DOCVISION_LLM_API_KEY".into(), "k".into());
+        v.insert("DOC2MD_TOKEN".into(), "0123456789abcdef0".into());
+        v.insert("DOC2MD_LLM_API_KEY".into(), "k".into());
         assert!(Config::from_vars(&v).unwrap().providers.is_empty(), "no model -> no LLM");
-        v.insert("DOCVISION_LLM_MODEL".into(), "m".into());
+        v.insert("DOC2MD_LLM_MODEL".into(), "m".into());
         let c = Config::from_vars(&v).unwrap();
         assert_eq!(c.default_provider.as_deref(), Some("openai"));
         assert_eq!(c.providers["openai"].base_url, "https://api.openai.com/v1");
-        v.insert("DOCVISION_LLM_PROVIDER".into(), "ollama".into());
+        v.insert("DOC2MD_LLM_PROVIDER".into(), "ollama".into());
         assert!(Config::from_vars(&v).unwrap_err().contains("BASE_URL"));
-        v.insert("DOCVISION_LLM_BASE_URL".into(), "http://x/v1".into());
+        v.insert("DOC2MD_LLM_BASE_URL".into(), "http://x/v1".into());
         let c = Config::from_vars(&v).unwrap();
         assert_eq!(c.providers["ollama"].kind, ProviderKind::Compatible);
     }
 
     #[test]
+    fn old_names() {
+        let dir = std::env::temp_dir().join(format!("doc2md-config-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut v = Vars::new();
+        v.insert("DOC2MD_TOKEN".into(), "0123456789abcdef0".into());
+        v.insert("DOC2MD_DATA_DIR".into(), dir.to_str().unwrap().into());
+        v.insert("DOCVISION_TOKEN".into(), "secret-old-value".into());
+        assert!(Config::from_vars(&v).is_ok(), "set under both names");
+        v.insert("DOCVISION_ENCRYPTION_KEY".into(), "secret-old-value".into());
+        let e = Config::from_vars(&v).unwrap_err();
+        assert!(e.contains("DOCVISION_ENCRYPTION_KEY") && !e.contains("DOCVISION_TOKEN") && !e.contains("secret-old"), "{e}");
+        v.remove("DOCVISION_ENCRYPTION_KEY");
+
+        // The database from before the rename is taken over, with its write-ahead log.
+        std::fs::write(dir.join("docvision.sqlite"), "db").unwrap();
+        std::fs::write(dir.join("docvision.sqlite-wal"), "wal").unwrap();
+        assert!(Config::from_vars(&v).unwrap().database_url.0.contains("doc2md.sqlite"));
+        assert_eq!(std::fs::read(dir.join("doc2md.sqlite")).unwrap(), b"db");
+        assert_eq!(std::fs::read(dir.join("doc2md.sqlite-wal")).unwrap(), b"wal");
+        assert!(!dir.join("docvision.sqlite").exists() && !dir.join("docvision.sqlite-wal").exists());
+        // Two databases: never guess.
+        std::fs::write(dir.join("docvision.sqlite"), "other").unwrap();
+        assert!(Config::from_vars(&v).unwrap_err().contains("both"));
+        assert_eq!(std::fs::read(dir.join("doc2md.sqlite")).unwrap(), b"db");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn crawl_store_folders() {
         let mut v = Vars::new();
-        v.insert("DOCVISION_TOKEN".into(), "0123456789abcdef0".into());
+        v.insert("DOC2MD_TOKEN".into(), "0123456789abcdef0".into());
         let rel = format!("target/crawl-store-test-{}", std::process::id());
-        v.insert("DOCVISION_CRAWL_STORE".into(), rel.clone());
+        v.insert("DOC2MD_CRAWL_STORE".into(), rel.clone());
         let c = Config::from_vars(&v).unwrap();
         let dir = c.crawl_store.unwrap();
         assert!(dir.starts_with('/') && dir.ends_with(&rel) && std::path::Path::new(&dir).is_dir(), "{dir}");
         let _ = std::fs::remove_dir(&dir);
-        v.insert("DOCVISION_CRAWL_STORE".into(), "/proc/no/such/place".into());
+        v.insert("DOC2MD_CRAWL_STORE".into(), "/proc/no/such/place".into());
         assert!(Config::from_vars(&v).unwrap_err().contains("cannot create"));
-        v.insert("DOCVISION_CRAWL_STORE".into(), "s3://bucket/crawls/".into());
+        v.insert("DOC2MD_CRAWL_STORE".into(), "s3://bucket/crawls/".into());
         assert_eq!(Config::from_vars(&v).unwrap().crawl_store.as_deref(), Some("s3://bucket/crawls/"));
     }
 

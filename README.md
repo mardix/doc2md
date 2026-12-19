@@ -1,9 +1,9 @@
-# docvisionllm
+# doc2md
 
 A lean HTTP service that converts documents to Markdown, and can extract structured JSON from them.
 
 - **PDFs and images** are transcribed by an LLM (OpenAI, Gemini, Anthropic Claude or any OpenAI-compatible API).
-- **DOCX, XLSX, PPTX, HTML, Markdown, text** (plus ODT/ODS/ODP/EPUB with `odf-epub`) are parsed natively, without an LLM.
+- **DOCX, XLSX, PPTX, HTML, CSV/TSV, JSON, email (`.eml`), RTF, Markdown, text** (plus ODT/ODS/ODP/EPUB with `odf-epub`) are parsed natively, without an LLM.
 - **Web pages** are fetched as they are, or rendered in a headless Chrome (its own container) when they need JavaScript. **Whole sites** can be crawled.
 - Each result is one JSON Lines record: the Markdown, a title, a summary, the language, search terms, statistics, LLM usage and timings.
 - **Structured data:** pass a JSON Schema, and the result also carries the data it describes (a receipt's merchant and total, an invoice's line items, …).
@@ -24,29 +24,29 @@ One binary, ~10 MiB idle, ~25 ms startup, SQLite by default.
 
 ## Configuration
 
-Set these as environment variables or in `.env`. Only `DOCVISION_TOKEN` is required.
+Set these as environment variables or in `.env`. Only `DOC2MD_TOKEN` is required.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DOCVISION_TOKEN` | — | Access token, at least 6 characters. Use a long random one (`scripts/setup-env.sh` makes 40) for anything reachable from a network |
-| `DOCVISION_BIND` | `0.0.0.0:4242` | Listen address |
-| `DOCVISION_DATA_DIR` | `./data` | Database, downloads, results |
-| `DOCVISION_DATABASE_URL` | SQLite in `DATA_DIR` | `postgres://…` needs the `postgres` feature |
-| `DOCVISION_ENCRYPTION_KEY` | derived from token | 32 bytes, base64. Encrypts stored secrets |
-| `DOCVISION_LOG_LEVEL` | `info` | |
-| `DOCVISION_LOG_FORMAT` | `json` | `json` or `text` |
-| `DOCVISION_MEMORY_BUDGET` | 60% of memory | Size or percent |
-| `DOCVISION_MAX_CONCURRENT_JOBS` | `512` | Async jobs running at once |
-| `DOCVISION_QUEUE_DEPTH` | `1024` | Async jobs waiting. When full: `429` + `Retry-After` |
-| `DOCVISION_MAX_INPUT_BYTES` | `200MiB` | Largest source document |
-| `DOCVISION_JOB_TIMEOUT` | `15m` | |
-| `DOCVISION_RESULT_RETENTION` | `24h` | Results, jobs and cache |
-| `DOCVISION_HISTORY_RETENTION` | `30d` | Request history |
-| `DOCVISION_S3_ENDPOINT` | — | S3-compatible store (MinIO, R2, …) |
-| `DOCVISION_BROWSER_URL` | — | The browser container's DevTools endpoint (`http://browser:9222`). Rendering web pages needs it |
-| `DOCVISION_BROWSER_CONCURRENCY` | `4` | Pages rendered at once (each uses ~100–300 MB in the browser container) |
-| `DOCVISION_CRAWL_STORE` | — | Where crawled sites are kept: `s3://bucket/crawls/` or a folder (`./data/crawls` locally, `/data/crawls` in Docker). A folder is created at startup. `crawl` needs it |
-| `DOCVISION_MAX_CRAWLS` | `2` | Crawls running at once |
+| `DOC2MD_TOKEN` | — | Access token, at least 6 characters. Use a long random one (`scripts/setup-env.sh` makes 40) for anything reachable from a network |
+| `DOC2MD_BIND` | `0.0.0.0:4242` | Listen address |
+| `DOC2MD_DATA_DIR` | `./data` | Database, downloads, results |
+| `DOC2MD_DATABASE_URL` | SQLite in `DATA_DIR` | `postgres://…` needs the `postgres` feature |
+| `DOC2MD_ENCRYPTION_KEY` | derived from token | 32 bytes, base64. Encrypts stored secrets |
+| `DOC2MD_LOG_LEVEL` | `info` | |
+| `DOC2MD_LOG_FORMAT` | `json` | `json` or `text` |
+| `DOC2MD_MEMORY_BUDGET` | 60% of memory | Size or percent |
+| `DOC2MD_MAX_CONCURRENT_JOBS` | `512` | Async jobs running at once |
+| `DOC2MD_QUEUE_DEPTH` | `1024` | Async jobs waiting. When full: `429` + `Retry-After` |
+| `DOC2MD_MAX_INPUT_BYTES` | `200MiB` | Largest source document |
+| `DOC2MD_JOB_TIMEOUT` | `15m` | |
+| `DOC2MD_RESULT_RETENTION` | `24h` | Results, jobs and cache |
+| `DOC2MD_HISTORY_RETENTION` | `30d` | Request history |
+| `DOC2MD_S3_ENDPOINT` | — | S3-compatible store (MinIO, R2, …) |
+| `DOC2MD_BROWSER_URL` | — | The browser container's DevTools endpoint (`http://browser:9222`). Rendering web pages needs it |
+| `DOC2MD_BROWSER_CONCURRENCY` | `4` | Pages rendered at once (each uses ~100–300 MB in the browser container) |
+| `DOC2MD_CRAWL_STORE` | — | Where crawled sites are kept: `s3://bucket/crawls/` or a folder (`./data/crawls` locally, `/data/crawls` in Docker). A folder is created at startup. `crawl` needs it |
+| `DOC2MD_MAX_CRAWLS` | `2` | Crawls running at once |
 
 Sizes accept `KB`, `MiB`, `GB`, …. Durations accept `ms`, `s`, `m`, `h`, `d`.
 
@@ -56,13 +56,13 @@ Requests can override any of these with the `llm_*` options.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DOCVISION_LLM_PROVIDER` | `openai` | `openai`, `gemini`, `anthropic`, or any other name for an OpenAI-compatible API |
-| `DOCVISION_LLM_MODEL` | — | The LLM is enabled once this is set |
-| `DOCVISION_LLM_API_KEY` | — | |
-| `DOCVISION_LLM_BASE_URL` | public endpoint | Required for providers other than `openai`, `gemini` and `anthropic` |
-| `DOCVISION_LLM_MAX_CONCURRENCY` | `64` | Calls in flight. Halved automatically on `429`/`503` |
-| `DOCVISION_LLM_MAX_RETRIES` | `3` | Retries on network errors, `429` and `5xx` |
-| `DOCVISION_LLM_MAX_OUTPUT_TOKENS` | `16384` | Model output limit. Also sets the PDF pages per call |
+| `DOC2MD_LLM_PROVIDER` | `openai` | `openai`, `gemini`, `anthropic`, or any other name for an OpenAI-compatible API |
+| `DOC2MD_LLM_MODEL` | — | The LLM is enabled once this is set |
+| `DOC2MD_LLM_API_KEY` | — | |
+| `DOC2MD_LLM_BASE_URL` | public endpoint | Required for providers other than `openai`, `gemini` and `anthropic` |
+| `DOC2MD_LLM_MAX_CONCURRENCY` | `64` | Calls in flight. Halved automatically on `429`/`503` |
+| `DOC2MD_LLM_MAX_RETRIES` | `3` | Retries on network errors, `429` and `5xx` |
+| `DOC2MD_LLM_MAX_OUTPUT_TOKENS` | `16384` | Model output limit. Also sets the PDF pages per call |
 
 ### S3 credentials
 
@@ -172,7 +172,7 @@ On failure, `ok` is `false` and the error looks like `{"code": "…", "message":
 | `requester_id` | Who is asking: a name or ID, up to 128 characters. Default `unknown`. Used to filter history and in `stats` (also accepted by `summarize`, `chunk` and `extract`) |
 | `webhook` | Async only. One webhook or an array of them. See [Webhooks](#webhooks) |
 
-**Sources:** `https://` always works. `http://` is accepted only for `localhost`/`127.0.0.1`. Redirects must stay on HTTPS. Web pages are fetched as `docvision/<version>`.
+**Sources:** `https://` always works. `http://` is accepted only for `localhost`/`127.0.0.1`. Redirects must stay on HTTPS. Web pages are fetched as `doc2md/<version>`.
 
 **Request:** for sources behind a login, an API gateway or a locale switch.
 
@@ -188,7 +188,7 @@ On failure, `ok` is `false` and the error looks like `{"code": "…", "message":
 - `headers` and `cookies` are sent with every request to the source's site, and `query` is added to every URL fetched there (also to each page of a crawl, and to a rendered page's own requests).
 - **Only the source's site gets them** (`www.` and the bare domain count as one): never other hosts such as CDNs or analytics, and a redirect to another host drops them.
 - **They are secrets:** stored encrypted with the job, never written to results, history, logs or webhooks, and `query` values are removed from the URLs results show.
-- At most 64 entries and 8 KiB in total. `Host`, `Content-Length`, `Connection` and `x-docvision-*` are not allowed. Only for `http(s)` sources.
+- At most 64 entries and 8 KiB in total. `Host`, `Content-Length`, `Connection` and `x-doc2md-*` are not allowed. Only for `http(s)` sources.
 
 **Destination:** two files are written: the result as JSON Lines (one line, the same record the API returns, with the Markdown in `content`), and the Markdown on its own as `.md`.
 
@@ -246,7 +246,7 @@ All options are optional, and all are top-level keys in `options`.
 **How PDFs are processed**
 
 - The page count is read from the PDF itself, so it is always exact. Limit: 2,000 pages.
-- Pages are transcribed in batches of about 16, sized to the model's output limit (`DOCVISION_LLM_MAX_OUTPUT_TOKENS` ÷ ~800 tokens per page), all running in parallel.
+- Pages are transcribed in batches of about 16, sized to the model's output limit (`DOC2MD_LLM_MAX_OUTPUT_TOKENS` ÷ ~800 tokens per page), all running in parallel.
 - **Each batch gets its own small PDF** cut from the original, holding only its pages. Calls pay input tokens for their own pages only, and provider per-file limits (size, page count) apply to each piece, not the whole document.
 - A piece over 8 MB is uploaded to the provider's Files API (OpenAI, Gemini) instead of being sent inline. Anthropic and OpenAI-compatible APIs always get pieces inline; Anthropic's limit is 32 MB per request. Pieces and uploads are removed when the job ends.
 - If a batch's output is cut off at the model's limit, the piece is split in half and retried, down to single pages.
@@ -261,9 +261,43 @@ All options are optional, and all are top-level keys in `options`.
 - The model transcribes all visible text and adds a short factual description of content that isn't text (photos, charts, diagrams, logos, screenshots). An image with no text at all becomes a description, so every image yields searchable Markdown.
 - If the model still returns nothing, the result is `completed` with empty `content` and the warning `the model returned no content for this image`.
 
+**How other documents are read** (natively, without an LLM)
+
+- **Word (DOCX):** headings, lists, bold and italic, links and tables. A cell merged across columns keeps the cells after it under their own headers (the spanned columns are left empty). Footnotes and endnotes become Markdown footnotes: `[^1]` where they are referenced, and `[^1]: text` after the document.
+- **Excel (XLSX):** one table per sheet, or records with `table_format: "records"`. Numbers are shown with the cell's format, as Excel shows them: dates as `2026-03-15` (or `2026-03-15 18:00`), times as `18:00`, percentages as `12.50%`, currency as `$1,234.50`. Workbooks using the 1904 date system are handled. A merged range shows its value in its first cell. Formulas show their last calculated value.
+- **CSV and TSV:** recognised by the `.csv`, `.tsv` or `.tab` name. One record per row (see [Tables and records](#tables-and-records)). The delimiter (comma, semicolon, tab or `|`) and quoted fields are detected. The first row is taken as the header. Files that are not UTF-8 are read as Windows-1252 (Excel exports), with a warning, or as UTF-16 when they start with a byte-order mark.
+- **JSON and JSON Lines:** recognised by the `.json`, `.jsonl`, `.ndjson` or `.geojson` name, or by content that starts with an object or a list of objects (except `.txt` files). Key order and numbers are kept exactly as written, and `null`, `""` and empty lists are shown.
+  - A list of objects, or JSON Lines, becomes one record per object. Nested objects and lists become nested bullets.
+  - An object becomes its plain values, then a `##` section for each nested object or list of objects.
+  - JSON nested more than 8 levels deep is kept as an indented `json` code block. Invalid JSON is kept as plain text, with a warning.
+- **Email (`.eml`):** recognised by the name, or by its headers. The subject is the title. From, To, Cc and Date come first, then the body (the HTML version, converted, when there is one; otherwise the text). Attachments are listed with their type and size, not converted; convert them on their own. Encoded headers and character sets are decoded.
+- **RTF:** paragraphs, bold and italic, line breaks and tables. The document title comes from its info block. Fonts, colours, headers and footers, field codes (their displayed result is kept) and embedded pictures and objects are skipped (pictures produce a warning). Code pages (Windows-125x, Shift-JIS, GBK, Big5) and Unicode escapes are decoded.
+
+#### Tables and records
+
+`table_format` sets how rows are written, for CSV/TSV, spreadsheets (XLSX, ODS) and JSON lists of objects:
+
+| Value | Effect |
+| --- | --- |
+| `auto` (default) | CSV/TSV and JSON as records, spreadsheets as tables |
+| `records` | All of them as records. Use it for sheets that are a plain list with one header row |
+| `table` | All of them as tables. JSON lists with nested objects stay records, as a table can't hold them |
+
+```markdown
+**Row 1**
+- name: Ana
+- city: Paris
+- amount: 1,5
+```
+
+- A record keeps each value next to its column name, so one row makes sense on its own. It is longer than a table row, which means more tokens.
+- Empty CSV and spreadsheet cells are left out of records. Rows are counted from the row after the header. Columns without a name are called `column 3`, and a repeated name becomes `name (2)`.
+- Line breaks in a value become `<br>`; longer texts keep their lines, indented under the bullet.
+- CSV and JSON tables start again, with the header, every 100 rows.
+
 **Cache**
 
-- A conversion is cached by the document's content, the options that affect the output, and the provider and model. A repeat is served from the cache with `cache_hit: true`, no LLM calls and no extraction time.
+- A conversion is cached by the document's content and format, the options that affect the output, and the provider and model. A repeat is served from the cache with `cache_hit: true`, no LLM calls and no extraction time.
 - Empty results are never cached, so a blank answer can't repeat.
 - `cache: "bypass"` skips the cache for one request; `cache: "refresh"` converts again and replaces the cached result.
 
@@ -288,17 +322,18 @@ All options are optional, and all are top-level keys in `options`.
 
 **Search:** `search` describes the document for finding it, not for reading: `keywords` (terms people would search with, including synonyms the text may not use), `entities` (products, organizations, people, versions, settings, error codes), `questions` (questions the document answers, as a reader would ask them), `topics` and `type` (how-to, reference, faq, article, report, …). Index these fields next to `content` for better keyword search, or give a model the titles, summaries and `questions` of many documents to choose which ones to read in full.
 
-**Chunking:** chunks follow the document's structure. A heading starts a new chunk, and paragraphs, tables and code are split at line boundaries. A heading is never returned on its own: it stays with the text under it, even when a sub-heading comes first. Chunks under a quarter of `chunk_size` are merged into a neighbour. Each chunk's `headings` holds its heading path.
+**Chunking:** chunks follow the document's structure. A heading starts a new chunk, and paragraphs, tables and code are split at line boundaries. A heading is never returned on its own: it stays with the text under it, even when a sub-heading comes first. Chunks under a quarter of `chunk_size` are merged into a neighbour. Each chunk's `headings` holds its heading path. A chunk that starts inside a table begins with the table's header again, and one that starts inside a record with its `**Row N**` line. These repeated lines are only in `chunks`, count towards `tokens`, and can take a chunk over `chunk_size`.
 
 **Images:** `extract_images: true` extracts the pictures embedded in DOCX, PPTX, XLSX, ODT/ODS/ODP, EPUB and HTML (`data:` images). See [Extracted images](#extracted-images).
 
 **Local title:** the document's own title (Office/ODF/EPUB metadata, HTML `<title>`, Markdown `# `), else the first heading, else the file name. If an LLM title fails, the local title is used and `feature_status.title.method` is `local_fallback`.
 
-**Web pages** (need `DOCVISION_BROWSER_URL`)
+**Web pages**
 
 | Option | Default | Values |
 | --- | --- | --- |
-| `render` | `auto` | `auto`: render in the browser when the page looks empty without JavaScript (under 200 visible characters). `on`: always render HTML pages. `off`: never |
+| `main_content` | `true` | Keep only the page's own content: no menus, page header and footer, sidebars or cookie banners. In a crawl, blocks repeated across the site are removed too. See [Main content](#main-content). `false` converts the whole page |
+| `render` (needs `DOC2MD_BROWSER_URL`) | `auto` | `auto`: render in the browser when the page looks empty without JavaScript (under 200 visible characters). `on`: always render HTML pages. `off`: never |
 | `wait_for` | — | With rendering: wait until this CSS selector matches (up to 10 s) |
 | `wait_ms` | — | With rendering: wait this much longer (at most 20000) |
 
@@ -308,10 +343,10 @@ A rendered page is loaded in a fresh browser context, waits until loaded and the
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `llm_provider` | `DOCVISION_LLM_PROVIDER` | `openai`, `gemini`, `anthropic`, or a custom name |
-| `llm_model` | `DOCVISION_LLM_MODEL` | |
-| `llm_api_key` | `DOCVISION_LLM_API_KEY` | Never logged, stored encrypted |
-| `llm_base_url` | `DOCVISION_LLM_BASE_URL` | Required for custom (OpenAI-compatible) providers |
+| `llm_provider` | `DOC2MD_LLM_PROVIDER` | `openai`, `gemini`, `anthropic`, or a custom name |
+| `llm_model` | `DOC2MD_LLM_MODEL` | |
+| `llm_api_key` | `DOC2MD_LLM_API_KEY` | Never logged, stored encrypted |
+| `llm_base_url` | `DOC2MD_LLM_BASE_URL` | Required for custom (OpenAI-compatible) providers |
 
 A provider other than the default needs its own `llm_model` and `llm_api_key`. The default key is never sent to another provider.
 
@@ -327,9 +362,9 @@ A provider other than the default needs its own `llm_model` and `llm_api_key`. T
 Example for Claude:
 
 ```bash
-DOCVISION_LLM_PROVIDER=anthropic
-DOCVISION_LLM_MODEL=claude-opus-5-5
-DOCVISION_LLM_API_KEY=your-api-key
+DOC2MD_LLM_PROVIDER=anthropic
+DOC2MD_LLM_MODEL=claude-opus-5-5
+DOC2MD_LLM_API_KEY=your-api-key
 ```
 
 The service never picks a model for you. Token usage is reported the same way for every provider: `input_tokens` is everything sent, `cached_tokens` is the part served from the provider's cache, and `output_tokens` includes any reasoning the model did.
@@ -445,9 +480,35 @@ A result is one JSON Lines record: the API returns it, and a destination gets it
   The size of the written file is `output_bytes` in the `job.finished` webhook and in history (a file can't contain its own size). The Markdown's size is `statistics.content_bytes`.
 - `content_hash` is a hash of the source's bytes, to spot documents that changed. `fetched_at` is when a URL source was fetched, `converted_at` when this result was produced (UTC).
 - `extracted` holds the structured data when `extract_schema` was given (see below).
-- `feature_status` reports each optional feature (`title`, `summary`, `language`, `search`, `chunks`, `translation`, `extraction`) as `completed`, `failed`, `skipped` or `disabled`, with the method used and any error.
+- `feature_status` reports each optional feature (`title`, `summary`, `language`, `search`, `chunks`, `translation`, `extraction`, and `main_content` for HTML) as `completed`, `failed`, `skipped` or `disabled`, with the method used and any error.
 - `llm.calls` has one record per attempt (provider, model, status, tokens, duration), including retries and failures.
 - Token counts the provider did not report are `null`, never `0`. The service does not calculate prices; use the token counts.
+
+<br>
+
+### Main content
+
+Web pages carry the same menu, header, footer and cookie banner on every page. With `main_content` (on by default) they are left out, so the Markdown, the summary, the search keywords and the chunks are about the page itself. This also makes the LLM request smaller: it's still one call per page, with fewer tokens.
+
+It works in two layers:
+
+1. **The page's own markup** (every HTML document):
+   - If the page has a `<main>` element (or `role="main"`), only that is converted. Otherwise, if it has exactly one `<article>`, only that.
+   - Otherwise the whole page is converted without its chrome: `<nav>`, `<aside>`, dialogs, the page-level `<header>` and `<footer>`, navigation / banner / sidebar / search roles, hidden elements, cookie and consent banners, and skip links.
+   - A `<header>` or `<footer>` inside the article is kept: that's the article's title block or tags.
+   - The title still comes from `<head>`, and links are still followed in a crawl.
+2. **The site template** (crawls only): a block of text that appears unchanged on at least 3 pages, and on at least half of the pages converted so far, is removed from each page before the LLM sees it. This catches menus and footers the markup doesn't label. Headings and code are never removed, nor blocks under 20 characters.
+
+**Safety:**
+- If nothing usable is left (under 50 characters of text) while the page has more, the whole page is kept, with a warning.
+- A `<main>` with very little text (under 200 characters) is compared with the page without its chrome, and the larger is used.
+- A page is never emptied by the site template.
+
+`feature_status.main_content.method` says what was used: `main_element`, `without_chrome` or `full_page`, with `+site_template` when repeated blocks were removed as well.
+
+**Limits:**
+- The site template is learned as the crawl goes, so the first couple of pages still carry the repeated blocks.
+- Pages that put real content outside their `<main>` (some landing pages have an introduction banner above it) lose that part. Use `"main_content": false` for those.
 
 <br>
 
@@ -475,7 +536,7 @@ Revenue grew 12% this quarter.
 - **Formats are kept as stored:** PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, EMF or WMF. Nothing is re-encoded.
 - **Where the files go:**
   - With a destination, they are written to an `images/` folder next to the `.jsonl` file, so the references work once the content is saved next to it. The result's `images_dir` says where.
-  - Without one, download them with `GET /_/images/{file}` (token required). They are kept as long as results (`DOCVISION_RESULT_RETENTION`).
+  - Without one, download them with `GET /_/images/{file}` (token required). They are kept as long as results (`DOC2MD_RESULT_RETENTION`).
 - **In the result**, `images` lists each one:
 
   ```json
@@ -525,14 +586,14 @@ Files are stored without compression (pictures barely shrink), so the zip is qui
 - When it is done, each of the job's webhooks gets a `zip.completed` event (`zip.failed` if it could not be built) with `job_id`, `request_id`, `zip_file`, `zip_bytes` and `error`.
 - `job.get` and `job.wait` show the same in `zip` (`null` when no zip was asked for).
 - Asking again once the zip exists replies `200` with its size. Two requests at once build it only once.
-- The job must have finished (`409 job_not_finished` / `409 job_failed`), and its result and images must still be stored (`410 expired` / `410 images_expired`; they are kept for `DOCVISION_RESULT_RETENTION`).
+- The job must have finished (`409 job_not_finished` / `409 job_failed`), and its result and images must still be stored (`410 expired` / `410 images_expired`; they are kept for `DOC2MD_RESULT_RETENTION`).
 - A later zip only adds the file; the `.jsonl` at the destination is not rewritten, so it still shows `zip_bytes: 0`; use `job.get` or the webhook for the size.
 
 <br>
 
 ### crawl
 
-Crawls a site from a start URL and converts every page exactly like `convert`: same payload, same options and defaults, same fields per page, same webhooks. It always runs in the background, and needs a crawl store (`DOCVISION_CRAWL_STORE`).
+Crawls a site from a start URL and converts every page exactly like `convert`: same payload, same options and defaults, same fields per page, same webhooks. It always runs in the background, and needs a crawl store (`DOC2MD_CRAWL_STORE`).
 
 ```json
 {
@@ -564,7 +625,7 @@ Replies `202` with `{"status": "running", "job_id": …, "site": …}`.
 | `same_site` | `true` | Only follow links to the start URL's site (`www.` and the bare domain count as one) |
 | `include`, `exclude` | — | Patterns on the URL path and query, `*` matches anything: `["/docs/*"]`, `["*/tag/*", "*?page=*"]` |
 | `use_sitemap` | `true` | Also start from the URLs in the site's sitemaps (`robots.txt` `Sitemap:` lines, or `/sitemap.xml`) |
-| `respect_robots` | `true` | Follow `robots.txt` rules and crawl delay for `*` and `docvision` |
+| `respect_robots` | `true` | Follow `robots.txt` rules and crawl delay for `*` and `doc2md` |
 
 `site` names the site in the store (default: the start URL's host; letters, digits, `.`, `-`, `_`). `destination`, `create_zip` and `zip_only` don't apply.
 
@@ -576,7 +637,7 @@ Replies `202` with `{"status": "running", "job_id": …, "site": …}`.
 - With `extract_schema`, every page is extracted with the same schema. With `render`, pages are rendered in the browser like `convert`.
 - `job.get` shows `progress` while it runs (`{"site", "pages": {"converted", "unchanged", "failed", "queued"}}`), and `job.cancel` stops it; pages already saved stay.
 - The run ends as `completed`, `limit_reached`, `cancelled` or `failed`. A run that ends `completed` marks the site's pages it did not reach as `gone`.
-- One crawl per site at a time (`409 crawl_running`, with its `job_id`), and at most `DOCVISION_MAX_CRAWLS` at once (`429`).
+- One crawl per site at a time (`409 crawl_running`, with its `job_id`), and at most `DOC2MD_MAX_CRAWLS` at once (`429`).
 
 **What is saved:** crawls are kept in the crawl store, organized by site, until you delete them:
 
@@ -910,7 +971,7 @@ Called after an async job finishes (`webhooks` feature). `payload.webhook` is on
       "markdown": "$.content",
       "title": "$.title",
       "first_chunk": "$.chunks[0].content",
-      "source": "docvision"
+      "source": "doc2md"
     }
   },
   {
@@ -924,7 +985,7 @@ Called after an async job finishes (`webhooks` feature). `payload.webhook` is on
 | --- | --- |
 | `url` | `https://` (`http://` only for localhost) |
 | `headers` | Extra headers, up to 32. Stored encrypted |
-| `secret` | Adds an `x-docvision-signature` header |
+| `secret` | Adds an `x-doc2md-signature` header |
 | `body` | Optional JSON template, up to 16 KiB |
 | `fire_and_forget` | `false`. When `true`, one attempt and no retries. Any HTTP response marks it `sent` (the status code is ignored). Only a connection failure marks it `failed` |
 | `events` | Extra events besides `job.finished`: `["page.finished"]` sends each crawled page's row as it is saved |
@@ -950,9 +1011,9 @@ Without `body`, a short event is sent: `event_id`, `event`, `job_id`, `request_i
 
 | Header | Description |
 | --- | --- |
-| `x-docvision-event-id` | Same on every retry; use it to deduplicate |
-| `x-docvision-timestamp` | Unix seconds |
-| `x-docvision-signature` | `sha256=` + hex HMAC-SHA256(`secret`, `timestamp + "." + body`) |
+| `x-doc2md-event-id` | Same on every retry; use it to deduplicate |
+| `x-doc2md-timestamp` | Unix seconds |
+| `x-doc2md-signature` | `sha256=` + hex HMAC-SHA256(`secret`, `timestamp + "." + body`) |
 
 **Delivery status** (in `job.get` → `webhooks`, one entry per endpoint, in request order): `pending`, `delivered`, `sent` (fire-and-forget) or `failed`.
 
@@ -1026,22 +1087,22 @@ cargo build --release --no-default-features --features s3,webhooks,pdf-native
 
 ```yaml
 services:
-  docvisionllm:
-    image: ghcr.io/mardix/docvisionllm:latest
-    container_name: docvisionllm
+  doc2md:
+    image: ghcr.io/mardix/doc2md:latest
+    container_name: doc2md
     restart: unless-stopped
     environment:
-      DOCVISION_TOKEN: ${DOCVISION_TOKEN:?set DOCVISION_TOKEN}
-      DOCVISION_LLM_PROVIDER: ${DOCVISION_LLM_PROVIDER:-openai}
-      DOCVISION_LLM_MODEL: ${DOCVISION_LLM_MODEL:-}
-      DOCVISION_LLM_API_KEY: ${DOCVISION_LLM_API_KEY:-}
-      DOCVISION_LLM_BASE_URL: ${DOCVISION_LLM_BASE_URL:-}
-      DOCVISION_BROWSER_URL: http://browser:9222
-      DOCVISION_CRAWL_STORE: ${DOCVISION_CRAWL_STORE:-}
+      DOC2MD_TOKEN: ${DOC2MD_TOKEN:?set DOC2MD_TOKEN}
+      DOC2MD_LLM_PROVIDER: ${DOC2MD_LLM_PROVIDER:-openai}
+      DOC2MD_LLM_MODEL: ${DOC2MD_LLM_MODEL:-}
+      DOC2MD_LLM_API_KEY: ${DOC2MD_LLM_API_KEY:-}
+      DOC2MD_LLM_BASE_URL: ${DOC2MD_LLM_BASE_URL:-}
+      DOC2MD_BROWSER_URL: http://browser:9222
+      DOC2MD_CRAWL_STORE: ${DOC2MD_CRAWL_STORE:-}
     ports:
       - "4242:4242"
     volumes:
-      - docvision-data:/data
+      - doc2md-data:/data
       # - ./documents:/documents:ro
     read_only: true
     mem_limit: 512M
@@ -1049,34 +1110,59 @@ services:
 
   browser:
     image: chromedp/headless-shell:latest
-    container_name: docvision-browser
+    container_name: doc2md-browser
     restart: unless-stopped
     shm_size: 1g
     mem_limit: 2g
     cpus: 2.0
 
 volumes:
-  docvision-data:
+  doc2md-data:
 ```
 
-**The browser container** runs headless Chrome for JavaScript pages (`render`, `crawl`), so the service's own image stays small. It has no published port: only the service talks to it. Remove the `browser` service and `DOCVISION_BROWSER_URL` if you don't need rendering; web pages are then converted as fetched.
+**The browser container** runs headless Chrome for JavaScript pages (`render`, `crawl`), so the service's own image stays small. It has no published port: only the service talks to it. Remove the `browser` service and `DOC2MD_BROWSER_URL` if you don't need rendering; web pages are then converted as fetched.
 
 ```bash
-DOCVISION_TOKEN=your-long-random-token DOCVISION_LLM_MODEL=your-model DOCVISION_LLM_API_KEY=your-key docker compose up -d
+DOC2MD_TOKEN=your-long-random-token DOC2MD_LLM_MODEL=your-model DOC2MD_LLM_API_KEY=your-key docker compose up -d
 ```
 
-Compose also reads these values from a `.env` file next to `docker-compose.yml`. Any other `DOCVISION_*` setting from [Configuration](#configuration) can be added under `environment`.
+Compose also reads these values from a `.env` file next to `docker-compose.yml`. Any other `DOC2MD_*` setting from [Configuration](#configuration) can be added under `environment`.
 
 **Plain Docker:**
 
 ```bash
-docker build -t docvisionllm .
-docker run --read-only -v docvision-data:/data -p 4242:4242 --env-file .env docvisionllm
+docker build -t doc2md .
+docker run --read-only -v doc2md-data:/data -p 4242:4242 --env-file .env doc2md
 ```
 
 - The image is distroless and runs as non-root. `/data` is the only folder it writes to.
 - Mount documents read-only, e.g. `-v /srv/docs:/docs:ro`, then use `"source": "/docs/a.pdf"`.
 - On SIGTERM, running work gets 30 s to finish. Queued jobs resume on restart. A crawl that was running ends as failed (`interrupted`); start it again, and the pages it already converted are kept (unchanged pages are not converted again).
+
+### Upgrading from docvisionllm
+
+The service was called `docvisionllm` up to v0.5.1. When you upgrade:
+
+- **Settings:** rename every `DOCVISION_*` variable to `DOC2MD_*`. The service doesn't start while one is set only under its old name, and lists the ones to rename. In a `.env` file:
+
+  ```bash
+  sed -i.bak 's/DOCVISION_/DOC2MD_/g' .env
+  ```
+
+  Delete `.env.bak` afterwards: it holds your secrets.
+- **Docker:** the image is `ghcr.io/mardix/doc2md`, and the compose service, containers and volume are renamed too. The new volume starts empty. To keep your data, point it at the old volume (check its exact name with `docker volume ls`; compose adds the project folder's name in front):
+
+  ```yaml
+  volumes:
+    doc2md-data:
+      external: true
+      name: myproject_docvision-data
+  ```
+
+- **Database:** `docvision.sqlite` in the data folder is renamed to `doc2md.sqlite` at startup. If both exist, the service stops and asks you to keep one. A `DOC2MD_DATABASE_URL` is used as it is.
+- **Webhook receivers:** the headers are now `x-doc2md-signature`, `x-doc2md-timestamp` and `x-doc2md-event-id`. The way the signature is computed hasn't changed. Update receivers at the same time, or they will reject deliveries.
+- **Metrics:** names start with `doc2md_` instead of `docvision_`. Update dashboards and alerts.
+- **Web requests:** pages are fetched with the user agent `doc2md/<version>`, and `robots.txt` groups for `doc2md` apply.
 
 <br>
 
@@ -1089,4 +1175,4 @@ Requires Rust 1.88 or newer (`rustup update`, or `brew upgrade rust`).
 cargo test --all-features          # uses a mock LLM
 ```
 
-Set `CARGO_TARGET_DIR` outside synced folders (Dropbox, iCloud). `run-local.sh` uses `~/.cache/docvisionllm/target` by default.
+Set `CARGO_TARGET_DIR` outside synced folders (Dropbox, iCloud). `run-local.sh` uses `~/.cache/doc2md/target` by default.

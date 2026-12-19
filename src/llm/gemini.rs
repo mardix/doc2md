@@ -111,7 +111,7 @@ pub async fn upload(client: &reqwest::Client, ep: &Endpoint, path: PathBuf, mime
         .header("X-Goog-Upload-Header-Content-Length", size.to_string())
         .header("X-Goog-Upload-Header-Content-Type", mime)
         .header("content-type", "application/json")
-        .body(json!({"file": {"display_name": "docvision-upload"}}).to_string())
+        .body(json!({"file": {"display_name": "doc2md-upload"}}).to_string())
         .timeout(Duration::from_secs(60))
         .send()
         .await

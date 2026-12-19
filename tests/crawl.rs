@@ -57,7 +57,7 @@ async fn crawl_server() -> (TestServer, std::path::PathBuf) {
     let store = temp_dir("store");
     let st = store.clone();
     let s = server_with(None, None, move |v| {
-        v.insert("DOCVISION_CRAWL_STORE".into(), st.to_str().unwrap().into());
+        v.insert("DOC2MD_CRAWL_STORE".into(), st.to_str().unwrap().into());
     })
     .await;
     (s, store)
@@ -228,14 +228,14 @@ async fn request_headers_stay_on_the_source_host() {
     assert_eq!(moved.get("authorization").unwrap(), "Bearer t");
     assert_eq!(moved.get("cookie").unwrap(), "s=1");
     assert!(landing.get("authorization").is_none() && landing.get("cookie").is_none(), "a redirect to another host drops them");
-    assert!(landing.get("user-agent").unwrap().to_str().unwrap().starts_with("docvision/"));
+    assert!(landing.get("user-agent").unwrap().to_str().unwrap().starts_with("doc2md/"));
 }
 
-/// Needs a real browser: `DOCVISION_TEST_BROWSER_URL=http://127.0.0.1:9222` (e.g. the
+/// Needs a real browser: `DOC2MD_TEST_BROWSER_URL=http://127.0.0.1:9222` (e.g. the
 /// `chromedp/headless-shell` container, or Chrome started with `--remote-debugging-port=9222`).
 #[tokio::test]
 async fn renders_javascript_pages() {
-    let Ok(browser) = std::env::var("DOCVISION_TEST_BROWSER_URL") else { return };
+    let Ok(browser) = std::env::var("DOC2MD_TEST_BROWSER_URL") else { return };
     use axum::response::IntoResponse;
     let seen: Seen = Default::default();
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -258,7 +258,7 @@ async fn renders_javascript_pages() {
         .with_state(seen.clone());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     let s = server_with(None, None, move |v| {
-        v.insert("DOCVISION_BROWSER_URL".into(), browser);
+        v.insert("DOC2MD_BROWSER_URL".into(), browser);
     })
     .await;
     let opts = local();
@@ -278,4 +278,51 @@ async fn renders_javascript_pages() {
     off["cache"] = json!("bypass");
     let (_, v) = s.convert_sync_url(&format!("{base}/"), off).await;
     assert!(!v["data"]["content"].as_str().unwrap_or("").contains("Loaded by JavaScript"), "{v}");
+}
+
+/// Pages whose menu and footer are plain `<div>`s: only the site template can tell they repeat.
+#[tokio::test]
+async fn main_content_and_the_site_template() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let app = axum::Router::new().fallback(|req: axum::extract::Request| async move {
+        let path = req.uri().path().to_string();
+        let links: String = (1..=6).map(|i| format!("<a href=\"/p{i}\">Page {i}</a> ")).collect();
+        let body = if path == "/" { links } else { format!("Unique text for {path}. ").repeat(12) };
+        let html = format!(
+            "<!DOCTYPE html><html><head><title>{path}</title></head><body>\
+             <nav><a href=\"/\">Home</a> <a href=\"/about\">About us</a></nav>\
+             <div class=\"top\">Acme Corp · Products · Pricing · Careers · Contact us today</div>\
+             <div class=\"content\"><h1>Title {path}</h1><p>{body}</p></div>\
+             <div class=\"bottom\">Copyright 2026 Acme Corp. Registered in Delaware. All rights reserved.</div>\
+             </body></html>"
+        );
+        ([("content-type", "text/html")], html)
+    });
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let (s, store) = crawl_server().await;
+    let mut o = local();
+    o["use_sitemap"] = json!(false);
+    o["respect_robots"] = json!(false);
+    let (st, v) = s.rpc("crawl", json!({"source": format!("http://127.0.0.1:{port}/")}), o).await;
+    assert_eq!(st, 202, "{v}");
+    let j = s.wait_job(v["data"]["job_id"].as_str().unwrap()).await;
+    // The menu's links are still followed: /, /about and /p1-/p6.
+    assert_eq!(j["result"]["pages"]["converted"].as_u64(), Some(8), "{j}");
+    let rows = lines(&std::fs::read(store.join("sites/127.0.0.1/pages.jsonl")).unwrap());
+    let pages: Vec<&Value> = rows.iter().filter(|r| r["url"].as_str().unwrap().contains("/p")).collect();
+    assert_eq!(pages.len(), 6);
+    let mut cleaned = 0;
+    for p in &pages {
+        let c = p["content"].as_str().unwrap();
+        let path = p["url"].as_str().unwrap().rsplit('/').next().unwrap();
+        assert!(c.contains(&format!("Unique text for /{path}")), "each page keeps its own text: {c}");
+        assert!(!c.contains("About us"), "<nav> is dropped on every page: {c}");
+        if !c.contains("Careers") && !c.contains("All rights reserved") {
+            cleaned += 1;
+            assert!(p["feature_status"]["main_content"]["method"].as_str().unwrap().ends_with("+site_template"), "{p}");
+        }
+    }
+    // Learned once seen on 3 pages: the pages converted after that come out clean.
+    assert!(cleaned >= 3, "{cleaned} of 6 pages cleaned");
 }

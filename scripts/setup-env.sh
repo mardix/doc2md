@@ -7,6 +7,6 @@ if [ -f .env ]; then
   exit 0
 fi
 token=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n' | cut -c1-40)
-sed "s|^DOCVISION_TOKEN=.*|DOCVISION_TOKEN=${token}|" .env.example > .env
+sed "s|^DOC2MD_TOKEN=.*|DOC2MD_TOKEN=${token}|" .env.example > .env
 chmod 600 .env
 echo "wrote .env (token generated)"

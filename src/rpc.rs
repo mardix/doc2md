@@ -272,7 +272,7 @@ pub async fn pages_file(
     if !authorized(&app, &headers) {
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
-    let missing = || (StatusCode::NOT_FOUND, "no rows for this job (results are kept for DOCVISION_RESULT_RETENTION)").into_response();
+    let missing = || (StatusCode::NOT_FOUND, "no rows for this job (results are kept for DOC2MD_RESULT_RETENTION)").into_response();
     if job_id.is_empty() || job_id.len() > 64 || !job_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return missing();
     }
@@ -312,7 +312,7 @@ pub async fn db_download(State(app): State<Arc<App>>, headers: HeaderMap) -> Res
     let (file, len) = match opened {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!(target: "docvisionllm::db", error = %e, "database snapshot failed");
+            tracing::error!(target: "doc2md::db", error = %e, "database snapshot failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "could not create a database snapshot").into_response();
         }
     };
@@ -322,7 +322,7 @@ pub async fn db_download(State(app): State<Arc<App>>, headers: HeaderMap) -> Res
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.sqlite3"));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"docvision-{stamp}.sqlite\"")) {
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"doc2md-{stamp}.sqlite\"")) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }
     r
@@ -499,6 +499,18 @@ pub enum Render {
     #[default]
     Auto,
 }
+
+/// How rows are written: CSV/TSV, spreadsheets and JSON lists of objects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum TableFormat {
+    /// CSV/TSV and JSON as records, spreadsheets as tables.
+    #[default]
+    Auto,
+    Table,
+    Records,
+}
+
 pub const MAX_CHUNK_SIZE: u32 = 200_000;
 
 /// Request options. Flat by design: every option is a top-level key.
@@ -540,7 +552,13 @@ pub struct Options {
     pub extract_schema: Option<Value>,
     /// Extract embedded images (DOCX, PPTX, XLSX, ODF, EPUB, HTML, PDF) and reference them from the Markdown.
     pub extract_images: bool,
-    // web pages (needs DOCVISION_BROWSER_URL)
+    /// HTML: keep only the page's main content, without menus, the page header and footer,
+    /// sidebars and cookie banners. In a crawl, blocks repeated across the site's pages are
+    /// removed too.
+    pub main_content: bool,
+    /// CSV/TSV, spreadsheets and JSON lists: `table` or `records` (each value with its name).
+    pub table_format: TableFormat,
+    // web pages (needs DOC2MD_BROWSER_URL)
     /// Run the page's JavaScript in the browser before converting: `auto` renders pages that
     /// look empty without it.
     pub render: Render,
@@ -591,6 +609,8 @@ impl Default for Options {
             llm_api_key: None,
             extract_schema: None,
             extract_images: false,
+            main_content: true,
+            table_format: TableFormat::Auto,
             create_zip: false,
             zip_only: false,
             render: Render::Auto,

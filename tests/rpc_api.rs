@@ -29,7 +29,7 @@ async fn auth_and_envelope() {
     assert_eq!(s.client.get(format!("{}/metrics", s.url)).send().await.unwrap().status(), 401);
     let m = s.client.get(format!("{}/metrics", s.url)).header("x-access-token", TOKEN).send().await.unwrap();
     assert_eq!(m.status(), 200);
-    assert!(m.text().await.unwrap().contains("docvision_queue_depth"));
+    assert!(m.text().await.unwrap().contains("doc2md_queue_depth"));
     // Envelope shape.
     let (st, v) = s.rpc("health", json!({}), json!({})).await;
     assert_eq!(st, 200);
@@ -243,7 +243,7 @@ async fn llm_enrichment_combined_call() {
 #[tokio::test]
 async fn llm_title_failure_falls_back_to_local() {
     let s = server_with(None, None, |v| {
-        v.insert("DOCVISION_LLM_MAX_RETRIES".into(), "0".into());
+        v.insert("DOC2MD_LLM_MAX_RETRIES".into(), "0".into());
     })
     .await;
     *s.mock.p5xx.lock().unwrap() = 1.0;
@@ -318,7 +318,7 @@ async fn zip_bomb_is_rejected() {
 #[tokio::test]
 async fn request_defined_providers() {
     // No providers configured at all.
-    let s = server_with(None, None, |v| v.retain(|k, _| !k.starts_with("DOCVISION_LLM_"))).await;
+    let s = server_with(None, None, |v| v.retain(|k, _| !k.starts_with("DOC2MD_LLM_"))).await;
     let p = s.write("r.md", b"# Doc\n\nSome text here for the summary.\n");
     // Known provider + model from the request alone: accepted (the call itself then goes to the public API,
     // so only validation is checked here via an unreachable base_url override).
@@ -460,7 +460,7 @@ async fn structured_extraction() {
 #[tokio::test]
 async fn extraction_needs_an_llm() {
     let s = server_with(None, None, |v| {
-        v.remove("DOCVISION_LLM_MODEL");
+        v.remove("DOC2MD_LLM_MODEL");
     })
     .await;
     let p = s.write("r.md", b"# R\n\nTotal 1\n");

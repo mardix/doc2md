@@ -4,5 +4,5 @@ set -eu
 . "$(dirname "$0")/common.sh"
 : "${JOB_ID:?set JOB_ID (a completed job)}"
 oha -z "$DURATION" -c "$CONCURRENCY" -m POST \
-  -H "X-ACCESS-TOKEN: $DOCVISION_TOKEN" -H "Content-Type: application/json" \
-  -d "{\"operation\":\"job.get\",\"payload\":{\"job_id\":\"$JOB_ID\",\"fields\":[\"status\"]}}" "$DOCVISION_URL/rpc"
+  -H "X-ACCESS-TOKEN: $DOC2MD_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"operation\":\"job.get\",\"payload\":{\"job_id\":\"$JOB_ID\",\"fields\":[\"status\"]}}" "$DOC2MD_URL/rpc"

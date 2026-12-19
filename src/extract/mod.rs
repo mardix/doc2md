@@ -1,15 +1,21 @@
 //! Native extraction (CPU lane). Each parser streams XML from a size-limited ZIP reader
 //! and writes Markdown into one pre-sized `String`.
 
+pub mod csv;
+pub mod eml;
 #[cfg(feature = "odf-epub")]
 pub mod epub;
 pub mod html;
 pub mod image;
 pub mod images;
+pub mod json;
+pub mod numfmt;
 #[cfg(feature = "odf-epub")]
 pub mod odf;
 pub mod ooxml;
 pub mod pdf;
+pub mod records;
+pub mod rtf;
 pub mod text;
 
 use crate::markdown::Segment;
@@ -21,7 +27,7 @@ use std::path::Path;
 
 /// Part of the cache key: bump it when extraction output changes (prompts, chunking), so results
 /// produced by older logic are not served from the cache.
-pub const EXTRACTOR_VERSION: &str = "2";
+pub const EXTRACTOR_VERSION: &str = "3";
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct PageCount {
@@ -44,6 +50,9 @@ pub struct Extracted {
     pub images: Vec<images::Image>,
     /// Image bytes found inline (e.g. HTML `data:` URIs), referenced by `#N` placeholders.
     pub inline_images: Vec<Vec<u8>>,
+    /// HTML with `main_content`: how the content was picked (`main_element`, `without_chrome`
+    /// or `full_page`).
+    pub main_content: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -54,6 +63,10 @@ pub struct Limits {
     pub max_decoded_pixels: u64,
     /// Extract embedded images (`extract_images` option).
     pub extract_images: bool,
+    /// HTML: keep only the page's main content (`main_content` option).
+    pub main_content: bool,
+    /// Rows as tables or records (`table_format` option).
+    pub table_format: crate::rpc::TableFormat,
 }
 
 #[derive(Debug)]
@@ -97,7 +110,11 @@ pub fn capacity_hint(path: &Path, mult: usize) -> usize {
 pub fn extract_native(path: &Path, format: Format, limits: &Limits) -> XResult<Extracted> {
     match format {
         Format::Markdown | Format::Text => text::extract(path, format),
-        Format::Html => html::extract_file(path, limits.extract_images),
+        Format::Csv => csv::extract(path, limits.table_format),
+        Format::Json => json::extract(path, limits.table_format),
+        Format::Eml => eml::extract(path),
+        Format::Rtf => rtf::extract(path),
+        Format::Html => html::extract_file(path, limits.extract_images, limits.main_content),
         Format::Docx => ooxml::docx(path, limits),
         Format::Xlsx => ooxml::xlsx(path, limits),
         Format::Pptx => ooxml::pptx(path, limits),
@@ -180,7 +197,7 @@ impl<R: Read> Read for Limited<R> {
         let n = self.inner.read(buf)?;
         self.used += n as u64;
         if self.used > self.remaining {
-            return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "archive expansion exceeds DOCVISION_MAX_ARCHIVE_EXPANSION"));
+            return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "archive expansion exceeds DOC2MD_MAX_ARCHIVE_EXPANSION"));
         }
         Ok(n)
     }
@@ -279,6 +296,22 @@ pub fn cell(s: &str) -> String {
 }
 
 /// Append one GFM table row with at least `cols` cells (extra cells are kept, never dropped).
+/// Decode text in an unknown character set: a byte-order mark (UTF-8, UTF-16) wins, then
+/// UTF-8, then `fallback` (a WHATWG label such as `windows-1252`). Returns the text and
+/// whether the fallback was used.
+pub fn decode_text(bytes: &[u8], fallback: &str) -> (String, bool) {
+    if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(bytes) {
+        return (enc.decode_without_bom_handling(&bytes[bom..]).0.into_owned(), false);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => (s.to_string(), false),
+        Err(_) => {
+            let enc = encoding_rs::Encoding::for_label(fallback.as_bytes()).unwrap_or(encoding_rs::WINDOWS_1252);
+            (enc.decode_without_bom_handling(bytes).0.into_owned(), true)
+        }
+    }
+}
+
 pub fn write_row(out: &mut String, row: &[String], cols: usize) {
     out.push('|');
     for c in 0..cols.max(row.len()) {

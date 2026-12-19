@@ -36,6 +36,8 @@ pub struct JobSpec {
     pub enqueued: Instant,
     /// Deadline for optional enrichment (async jobs), ahead of the hard job timeout.
     pub enrich_deadline: Option<tokio::time::Instant>,
+    /// Crawls: blocks repeated across the site's pages, removed from each page (`main_content`).
+    pub template: Option<Arc<crate::boiler::SiteTemplate>>,
 }
 
 pub struct JobMsg(pub Arc<JobSpec>);
@@ -229,7 +231,7 @@ async fn write_zip_info(app: &App, job_id: &str, info: &ZipInfo) {
     };
     if !ok {
         let _ = tokio::fs::remove_file(&tmp).await;
-        tracing::warn!(target: "docvisionllm::jobs", job_id, "could not record zip state");
+        tracing::warn!(target: "doc2md::jobs", job_id, "could not record zip state");
     }
 }
 
@@ -316,7 +318,7 @@ pub fn endpoint(app: &App, opts: &Options, required: bool) -> Result<Option<Endp
         None if required => {
             return Err(AppError::bad_request(
                 "provider_not_configured",
-                "this conversion needs an LLM; set DOCVISION_LLM_MODEL (and DOCVISION_LLM_API_KEY) or pass llm_model in the options",
+                "this conversion needs an LLM; set DOC2MD_LLM_MODEL (and DOC2MD_LLM_API_KEY) or pass llm_model in the options",
             ));
         }
         None => return Ok(None),
@@ -391,6 +393,8 @@ fn touch_or_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 fn limits(app: &App, opts: &Options) -> extract::Limits {
     extract::Limits {
         extract_images: opts.extract_images,
+        main_content: opts.main_content,
+        table_format: opts.table_format,
         max_archive_ratio: app.cfg.max_archive_ratio,
         max_archive_bytes: app.cfg.max_archive_bytes,
         max_pdf_pages: app.cfg.max_pdf_pages,
@@ -450,6 +454,7 @@ pub async fn convert(app: &Arc<App>, ctx: &ReqCtx, payload: Value, options: Valu
         created_at: ctx.created_at,
         enqueued: Instant::now(),
         enrich_deadline: None,
+        template: None,
     });
     if sync { run_sync(app, ctx, spec, src).await } else { accept_async(app, ctx, spec, src).await }
 }
@@ -463,7 +468,7 @@ pub fn check_fetch(app: &App, payload: &ConvertPayload, opts: &Options) -> Resul
         r.validate()?;
     }
     if opts.render == Render::On && app.browser.is_none() {
-        return Err(AppError::bad_request("feature_not_configured", "render=on needs the browser container (DOCVISION_BROWSER_URL)"));
+        return Err(AppError::bad_request("feature_not_configured", "render=on needs the browser container (DOC2MD_BROWSER_URL)"));
     }
     Ok(())
 }
@@ -564,6 +569,7 @@ fn clone_spec(s: &JobSpec) -> JobSpec {
         created_at: s.created_at,
         enqueued: s.enqueued,
         enrich_deadline: s.enrich_deadline,
+        template: s.template.clone(),
     }
 }
 
@@ -579,7 +585,10 @@ async fn async_cache_hit(
     let staged = source::fetch(&fctx, src).await?;
     let ep = endpoint(app, &spec.options, false)?;
     let (p, m) = ep.as_ref().map(|e| (e.provider.as_str(), e.model.as_str())).unwrap_or(("none", "none"));
-    let key = cache::key(&staged.hash, &spec.options, p, m);
+    let (path, name) = (staged.path.clone(), source::file_name(&spec.payload.source));
+    // An unsupported file is reported by the job itself, not here.
+    let Ok(format) = app.cpu.run(move || source::sniff(&path, &name)).await.map_err(cpu_err)? else { return Ok(None) };
+    let key = cache::key(&staged.hash, format, &spec.options, p, m);
     let Some(raw) = cache_lookup(app, &key).await.filter(|raw| cached_images_present(app, raw)) else { return Ok(None) };
     app.metrics.cache_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let spec = Arc::new(JobSpec { job_id: Some(job_id.to_string()), ..clone_spec(spec) });
@@ -935,7 +944,7 @@ pub async fn convert_staged(
     let opts = &spec.options;
     let ep = endpoint(app, opts, needs_llm_extract(spec, Some(format)))?;
     let (p, m) = ep.as_ref().map(|e| (e.provider.clone(), e.model.clone())).unwrap_or(("none".into(), "none".into()));
-    let key = cache::key(&staged.hash, opts, &p, &m);
+    let key = cache::key(&staged.hash, format, opts, &p, &m);
     let (src_bytes, content_hash, fetched_at) = (Some(staged.size), Some(format!("b3:{}", staged.hash.to_hex())), staged.fetched_at);
     let done = |body, cache_hit, leader, cache_key| Converted {
         body,
@@ -1016,7 +1025,22 @@ async fn convert_body(
         .stage("extraction"));
     }
     let (target, overlap) = (opts.effective_chunk_size(), opts.effective_chunk_overlap());
-    let Extracted { content, title_hint, segments, pages, sheet_count, slide_count, warnings, partial, images, .. } = ex;
+    let Extracted {
+        mut content, title_hint, mut segments, pages, sheet_count, slide_count, warnings, partial, images, main_content, ..
+    } = ex;
+    // Crawled web pages: drop the blocks this site repeats on every page.
+    let mut template_removed = 0;
+    if let (Some(t), Format::Html) = (spec.template.clone(), format) {
+        let (c, s, n) = app
+            .cpu
+            .run(move || {
+                let n = t.apply(&mut content, &mut segments);
+                (content, segments, n)
+            })
+            .await
+            .map_err(cpu_err)?;
+        (content, segments, template_removed) = (c, s, n);
+    }
     let images = if images.is_empty() {
         Vec::new()
     } else {
@@ -1032,6 +1056,7 @@ async fn convert_body(
             markdown::normalize_in_place(&mut content, &mut segs);
             let (stats, mut chunks) = markdown::analyze(&content, target, &segs);
             markdown::apply_overlap(&content, &mut chunks, overlap, &segs);
+            markdown::repeat_labels(&content, &mut chunks, target);
             (content, chunks, stats)
         })
         .await
@@ -1062,6 +1087,25 @@ async fn convert_body(
         ..Default::default()
     };
     body.feature_status.insert("chunks", if opts.gen_chunks { FeatureStatus::done("structural") } else { FeatureStatus::disabled() });
+    if format == Format::Html {
+        // `+site_template`: blocks repeated across the crawled site were removed as well.
+        let method = match (main_content, template_removed > 0) {
+            (Some("main_element"), true) => Some("main_element+site_template"),
+            (Some("without_chrome"), true) => Some("without_chrome+site_template"),
+            (Some("full_page"), true) => Some("full_page+site_template"),
+            (m, _) => m,
+        };
+        let st = match method {
+            None => FeatureStatus::disabled(),
+            Some(m) if m.starts_with("full_page") => FeatureStatus {
+                status: "completed",
+                method: Some(m),
+                error: Some("no main content was found, so the whole page was kept".into()),
+            },
+            Some(m) => FeatureStatus::done(m),
+        };
+        body.feature_status.insert("main_content", st);
+    }
     body.stages.extraction_ms = extraction_ms;
     let t2 = Instant::now();
     set_stage(&app, &spec, "enrichment");
@@ -1107,12 +1151,10 @@ pub async fn run_job(app: Arc<App>, spec: Arc<JobSpec>, _slot: OwnedSemaphorePer
             };
             match tokio::time::timeout(app.cfg.job_timeout, work).await {
                 Ok(r) => r,
-                Err(_) => Err(AppError::new(
-                    504,
-                    "job_timeout",
-                    format!("job exceeded DOCVISION_JOB_TIMEOUT ({}s)", app.cfg.job_timeout.as_secs()),
-                )
-                .stage("processing")),
+                Err(_) => {
+                    Err(AppError::new(504, "job_timeout", format!("job exceeded DOC2MD_JOB_TIMEOUT ({}s)", app.cfg.job_timeout.as_secs()))
+                        .stage("processing"))
+                }
             }
         }
     };
@@ -1322,7 +1364,7 @@ async fn finalize_async(
         }),
     ];
     if !app.writer.send_durable(terminal).await {
-        tracing::error!(target: "docvisionllm::jobs", job_id = %job_id, fallback = true, "terminal state could not be persisted");
+        tracing::error!(target: "doc2md::jobs", job_id = %job_id, fallback = true, "terminal state could not be persisted");
     }
     app.jobs.finish(&job_id, status);
     app.metrics.job_state(Some("running"), status);
@@ -1361,7 +1403,7 @@ pub async fn recover(app: &Arc<App>) -> Result<(), sqlx::Error> {
     let running = app.db.jobs_in_state("running").await?;
     app.writer.send_durable(vec![WriteOp::Recover { at: now_ms() }]).await;
     if !running.is_empty() {
-        tracing::warn!(target: "docvisionllm::jobs", count = running.len(), "marked interrupted running jobs as failed");
+        tracing::warn!(target: "doc2md::jobs", count = running.len(), "marked interrupted running jobs as failed");
     }
     let queued = app.db.jobs_in_state("queued").await?;
     let n = queued.len();
@@ -1369,7 +1411,7 @@ pub async fn recover(app: &Arc<App>) -> Result<(), sqlx::Error> {
     tokio::spawn(async move {
         for row in queued {
             let Some(stored) = stored_job(&app2, &row) else {
-                tracing::error!(target: "docvisionllm::jobs", job_id = %row.job_id, "cannot decrypt queued job; marking failed");
+                tracing::error!(target: "doc2md::jobs", job_id = %row.job_id, "cannot decrypt queued job; marking failed");
                 app2.writer.send(WriteOp::JobFinished {
                     job_id: row.job_id.clone(),
                     state: "failed".into(),
@@ -1391,6 +1433,7 @@ pub async fn recover(app: &Arc<App>) -> Result<(), sqlx::Error> {
                     .checked_sub(Duration::from_millis((now_ms() - row.created_at).max(0) as u64))
                     .unwrap_or_else(Instant::now),
                 enrich_deadline: None,
+                template: None,
             });
             app2.jobs.register(&row.job_id);
             app2.metrics.job_state(None, "queued");
@@ -1401,7 +1444,7 @@ pub async fn recover(app: &Arc<App>) -> Result<(), sqlx::Error> {
         }
     });
     if n > 0 {
-        tracing::info!(target: "docvisionllm::jobs", count = n, "re-enqueued queued jobs");
+        tracing::info!(target: "doc2md::jobs", count = n, "re-enqueued queued jobs");
     }
     #[cfg(feature = "webhooks")]
     crate::webhook::resume(app).await;
@@ -1608,7 +1651,7 @@ async fn make_zip(app: Arc<App>, row: JobRow, stored: StoredJob, dest: Option<re
         Err(e) => ZipInfo { status: "failed".into(), zip_file: shown, zip_bytes: 0, error: serde_json::to_value(e.body()).ok() },
     };
     write_zip_info(&app, &row.job_id, &info).await;
-    tracing::info!(target: "docvisionllm::jobs", job_id = %row.job_id, status = %info.status, zip_bytes = info.zip_bytes, "zip built");
+    tracing::info!(target: "doc2md::jobs", job_id = %row.job_id, status = %info.status, zip_bytes = info.zip_bytes, "zip built");
     let event = if info.status == "completed" { "zip.completed" } else { "zip.failed" };
     let data = serde_json::to_value(&info).unwrap_or(Value::Null);
     for (i, w) in stored.payload.webhooks().iter().enumerate() {

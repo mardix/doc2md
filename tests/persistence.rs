@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use docvisionllm::db::{RequestRow, WriteOp, now_ms};
+use doc2md::db::{RequestRow, WriteOp, now_ms};
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
@@ -116,8 +116,8 @@ fn restart_recovery_after_kill() {
     mock.set_latency(1500, 1500);
     let mock_url = mrt.block_on(mock::spawn(mock.clone()));
     let dir = temp_dir("restart");
-    let tweak = |v: &mut docvisionllm::config::Vars| {
-        v.insert("DOCVISION_MAX_CONCURRENT_JOBS".into(), "1".into());
+    let tweak = |v: &mut doc2md::config::Vars| {
+        v.insert("DOC2MD_MAX_CONCURRENT_JOBS".into(), "1".into());
     };
 
     let rt1 = tokio::runtime::Runtime::new().unwrap();
@@ -252,12 +252,12 @@ async fn webhooks_sign_retry_and_dedupe() {
     }
     let hits = hook.hits.lock().unwrap().clone();
     assert_eq!(hits.len(), 2, "first attempt 500, retried once");
-    let ids: Vec<&str> = hits.iter().map(|(h, _)| h["x-docvision-event-id"].to_str().unwrap()).collect();
+    let ids: Vec<&str> = hits.iter().map(|(h, _)| h["x-doc2md-event-id"].to_str().unwrap()).collect();
     assert_eq!(ids[0], ids[1], "stable event id for deduplication");
     let (h, body) = &hits[1];
     assert_eq!(h["authorization"], "Bearer cb-token");
-    let ts = h["x-docvision-timestamp"].to_str().unwrap();
-    assert_eq!(h["x-docvision-signature"].to_str().unwrap(), docvisionllm::webhook::sign("hmac-secret", ts, body));
+    let ts = h["x-doc2md-timestamp"].to_str().unwrap();
+    assert_eq!(h["x-doc2md-signature"].to_str().unwrap(), doc2md::webhook::sign("hmac-secret", ts, body));
     let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
     assert_eq!(payload["job_id"], job_id.as_str());
     assert_eq!(payload["metadata"]["reference"], "abc");
@@ -308,7 +308,7 @@ async fn secrets_never_reach_storage_or_responses() {
     }
     // Raw DB bytes (main file + WAL) contain no plaintext secrets either.
     let mut raw = Vec::new();
-    for f in ["docvision.sqlite", "docvision.sqlite-wal"] {
+    for f in ["doc2md.sqlite", "doc2md.sqlite-wal"] {
         if let Ok(b) = std::fs::read(s.dir.join(f)) {
             raw.extend(b);
         }
@@ -345,8 +345,8 @@ async fn full_webhook_streams_result_with_valid_signature() {
     let full: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(full["job_id"], job_id.as_str());
     assert!(full["content"].as_str().unwrap().contains("# Section 1"));
-    let ts = h["x-docvision-timestamp"].to_str().unwrap();
-    assert_eq!(h["x-docvision-signature"].to_str().unwrap(), docvisionllm::webhook::sign("s3cr3t", ts, &body));
+    let ts = h["x-doc2md-timestamp"].to_str().unwrap();
+    assert_eq!(h["x-doc2md-signature"].to_str().unwrap(), doc2md::webhook::sign("s3cr3t", ts, &body));
 }
 
 #[cfg(feature = "webhooks")]
@@ -411,7 +411,7 @@ async fn stats_and_dashboard() {
     assert_eq!(r.status(), 200);
     assert!(r.headers()["content-security-policy"].to_str().unwrap().contains("connect-src 'self'"));
     let html = r.text().await.unwrap();
-    assert!(html.contains("DOCVISIONLLM dashboard") && !html.contains(TOKEN));
+    assert!(html.contains("DOC2MD dashboard") && !html.contains(TOKEN));
     let r = s.client.post(format!("{}/rpc", s.url)).json(&json!({"operation": "stats"})).send().await.unwrap();
     assert_eq!(r.status(), 401);
 }
@@ -457,7 +457,7 @@ async fn multiple_webhooks_and_fire_and_forget() {
     assert_eq!(down.hits.lock().unwrap().len(), 1, "no retries");
     let (h, body) = ok.hits.lock().unwrap()[0].clone();
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"title": "Multi"}));
-    assert_eq!(h["x-docvision-event-id"].to_str().unwrap(), w[0]["event_id"].as_str().unwrap());
+    assert_eq!(h["x-doc2md-event-id"].to_str().unwrap(), w[0]["event_id"].as_str().unwrap());
     // Too many webhooks are rejected.
     let many: Vec<Value> = (0..11).map(|_| json!({"url": "https://example.com/h"})).collect();
     assert_eq!(s.rpc("convert", json!({"source": p, "webhook": many}), json!({})).await.0, 400);
@@ -541,7 +541,7 @@ async fn database_download() {
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["content-type"], "application/vnd.sqlite3");
     let disposition = r.headers()["content-disposition"].to_str().unwrap().to_string();
-    assert!(disposition.starts_with("attachment; filename=\"docvision-") && disposition.ends_with(".sqlite\""), "{disposition}");
+    assert!(disposition.starts_with("attachment; filename=\"doc2md-") && disposition.ends_with(".sqlite\""), "{disposition}");
     let body = r.bytes().await.unwrap();
     assert!(body.starts_with(b"SQLite format 3\0"), "a real SQLite file");
     // It is a complete snapshot: the request just made is in it.
