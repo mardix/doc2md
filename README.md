@@ -263,13 +263,14 @@ All options are optional, and all are top-level keys in `options`.
 
 **How other documents are read** (natively, without an LLM)
 
-- **Word (DOCX):** headings, lists, bold and italic, links and tables. A cell merged across columns keeps the cells after it under their own headers (the spanned columns are left empty). Footnotes and endnotes become Markdown footnotes: `[^1]` where they are referenced, and `[^1]: text` after the document.
+- **Word (DOCX):** headings, lists, bold and italic, links and tables. A cell merged across columns keeps the cells after it under their own headers (the spanned columns are left empty). The text of a text box comes after the paragraph it is attached to. Footnotes and endnotes become Markdown footnotes: `[^1]` where they are referenced, and `[^1]: text` after the document.
 - **Excel (XLSX):** one table per sheet, or records with `table_format: "records"`. Numbers are shown with the cell's format, as Excel shows them: dates as `2026-03-15` (or `2026-03-15 18:00`), times as `18:00`, percentages as `12.50%`, currency as `$1,234.50`. Workbooks using the 1904 date system are handled. A merged range shows its value in its first cell. Formulas show their last calculated value.
 - **CSV and TSV:** recognised by the `.csv`, `.tsv` or `.tab` name. One record per row (see [Tables and records](#tables-and-records)). The delimiter (comma, semicolon, tab or `|`) and quoted fields are detected. The first row is taken as the header. Files that are not UTF-8 are read as Windows-1252 (Excel exports), with a warning, or as UTF-16 when they start with a byte-order mark.
 - **JSON and JSON Lines:** recognised by the `.json`, `.jsonl`, `.ndjson` or `.geojson` name, or by content that starts with an object or a list of objects (except `.txt` files). Key order and numbers are kept exactly as written, and `null`, `""` and empty lists are shown.
   - A list of objects, or JSON Lines, becomes one record per object. Nested objects and lists become nested bullets.
   - An object becomes its plain values, then a `##` section for each nested object or list of objects.
   - JSON nested more than 8 levels deep is kept as an indented `json` code block. Invalid JSON is kept as plain text, with a warning.
+- **Web pages (HTML), and EPUB:** tables with merged cells (`colspan`, `rowspan`) show the text once and leave the other places empty, so every value stays under its own header.
 - **Email (`.eml`):** recognised by the name, or by its headers. The subject is the title. From, To, Cc and Date come first, then the body (the HTML version, converted, when there is one; otherwise the text). Attachments are listed with their type and size, not converted; convert them on their own. Encoded headers and character sets are decoded.
 - **RTF:** paragraphs, bold and italic, line breaks and tables. The document title comes from its info block. Fonts, colours, headers and footers, field codes (their displayed result is kept) and embedded pictures and objects are skipped (pictures produce a warning). Code pages (Windows-125x, Shift-JIS, GBK, Big5) and Unicode escapes are decoded.
 

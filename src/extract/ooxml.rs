@@ -171,6 +171,21 @@ struct Para {
 struct Table {
     rows: Vec<Vec<String>>,
     cell: Option<String>,
+    /// Columns the open cell spans (`w:gridSpan`).
+    span: usize,
+}
+
+/// The paragraph (and what surrounds it) that a text box interrupts: a text box sits inside a
+/// run and has paragraphs and tables of its own.
+#[derive(Default)]
+struct Interrupted {
+    para: Option<Para>,
+    tables: Vec<Table>,
+    run: (bool, bool, String),
+    in_rpr: bool,
+    link: Option<(Option<String>, String)>,
+    out: String,
+    boxes: String,
 }
 
 pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
@@ -197,14 +212,37 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
         let mut link: Option<(Option<String>, String)> = None; // (url, text)
         let mut ordinals: HashMap<(String, u32), u32> = HashMap::new();
         let mut image_alt: Option<String> = None;
-        // Columns a table cell spans (`w:gridSpan`).
-        let mut cell_span = 1usize;
+        let mut interrupted: Vec<Interrupted> = Vec::new();
+        // Text boxes of the open paragraph, written after it.
+        let mut boxes = String::new();
+        // Word stores a drawing twice: `mc:Choice`, and `mc:Fallback` for old readers. One
+        // entry per open `mc:AlternateContent`: whether its choice had text or a picture.
+        let mut choices: Vec<bool> = Vec::new();
+        let mut skipped = Vec::new();
         loop {
             let ev = x.read_event_into(&mut buf)?;
             match ev {
                 Event::Start(ref e) | Event::Empty(ref e) => {
                     let empty = matches!(ev, Event::Empty(_));
                     match e.local_name().as_ref() {
+                        b"AlternateContent" if !empty => choices.push(false),
+                        b"Fallback" if !empty && choices.last() == Some(&true) => {
+                            let end = e.to_end().into_owned();
+                            x.read_to_end_into(end.name(), &mut skipped)?;
+                            skipped.clear();
+                        }
+                        b"txbxContent" if !empty => {
+                            choices.iter_mut().for_each(|c| *c = true);
+                            interrupted.push(Interrupted {
+                                para: para.take(),
+                                tables: std::mem::take(&mut tables),
+                                run: (run_bold, run_italic, std::mem::take(&mut run_text)),
+                                in_rpr: std::mem::take(&mut in_rpr),
+                                link: link.take(),
+                                out: std::mem::take(&mut out),
+                                boxes: std::mem::take(&mut boxes),
+                            });
+                        }
                         b"p" if !empty => para = Some(Para::default()),
                         b"pStyle" => {
                             if let (Some(p), Some(v)) = (para.as_mut(), attr(e, b"val")) {
@@ -247,13 +285,16 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
                         // Alt text of the drawing that follows.
                         b"docPr" if extract_images => image_alt = attr(e, b"descr").or_else(|| attr(e, b"title")),
                         // `a:blip r:embed` (DrawingML) or `v:imagedata r:id` (VML) point at the picture.
-                        b"blip" | b"imagedata" if extract_images => {
+                        b"blip" | b"imagedata" => {
+                            choices.iter_mut().for_each(|c| *c = true);
                             let id = attr_q(e, b"r:embed").or_else(|| attr_q(e, b"r:id"));
-                            if let Some((target, false)) = id.and_then(|id| rels.get(&id)) {
+                            if let Some((target, false)) = id.and_then(|id| rels.get(&id))
+                                && extract_images
+                            {
                                 run_text.push_str(&super::images::marker(&resolve("word", target), image_alt.take().as_deref()));
                             }
                         }
-                        b"tbl" if !empty => tables.push(Table { rows: Vec::new(), cell: None }),
+                        b"tbl" if !empty => tables.push(Table { rows: Vec::new(), cell: None, span: 1 }),
                         b"tr" if !empty => {
                             if let Some(t) = tables.last_mut() {
                                 t.rows.push(Vec::new());
@@ -262,10 +303,14 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
                         b"tc" if !empty => {
                             if let Some(t) = tables.last_mut() {
                                 t.cell = Some(String::new());
+                                t.span = 1;
                             }
-                            cell_span = 1;
                         }
-                        b"gridSpan" => cell_span = attr(e, b"val").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 64),
+                        b"gridSpan" => {
+                            if let Some(t) = tables.last_mut() {
+                                t.span = attr(e, b"val").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 64);
+                            }
+                        }
                         // A note reference becomes `[^n]`, numbered in reading order.
                         b"footnoteReference" | b"endnoteReference" if para.is_some() => {
                             let end = e.local_name().as_ref() == b"endnoteReference";
@@ -357,6 +402,32 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
                                 }
                             }
                         }
+                        let text = std::mem::take(&mut boxes);
+                        if let Some(c) = tables.last_mut().and_then(|t| t.cell.as_mut()).filter(|_| !text.is_empty()) {
+                            if !c.is_empty() {
+                                c.push('\n');
+                            }
+                            c.push_str(text.trim());
+                        } else if !text.is_empty() {
+                            if !out.is_empty() && !out.ends_with("\n\n") {
+                                out.push('\n'); // close a preceding list
+                            }
+                            out.push_str(&text);
+                        }
+                    }
+                    b"AlternateContent" => {
+                        choices.pop();
+                    }
+                    b"txbxContent" => {
+                        if let Some(i) = interrupted.pop() {
+                            let text = std::mem::replace(&mut out, i.out);
+                            (para, tables, in_rpr, link, boxes) = (i.para, i.tables, i.in_rpr, i.link, i.boxes);
+                            (run_bold, run_italic, run_text) = i.run;
+                            if !text.trim().is_empty() {
+                                boxes.push_str(text.trim_end());
+                                boxes.push_str("\n\n");
+                            }
+                        }
                     }
                     b"tc" => {
                         if let Some(t) = tables.last_mut()
@@ -364,7 +435,7 @@ pub fn docx(path: &Path, limits: &Limits) -> XResult<Extracted> {
                         {
                             row.push(c);
                             // A merged cell keeps the following cells under their own headers.
-                            row.extend(std::iter::repeat_n(String::new(), cell_span - 1));
+                            row.extend(std::iter::repeat_n(String::new(), t.span - 1));
                         }
                     }
                     b"tbl" => {

@@ -162,7 +162,7 @@ struct Ctx<'p, 'a> {
     images: usize,
     img_mode: ImgMode<'a>,
     inline: Vec<Vec<u8>>,
-    table: Option<(Vec<Vec<String>>, Option<String>)>,
+    table: Option<HtmlTable>,
     /// Leave out site chrome (menus, page header and footer, sidebars, banners).
     skip_chrome: bool,
     /// Inside `<main>` / `<article>`: a `<header>` or `<footer>` there belongs to the content.
@@ -208,7 +208,7 @@ impl Ctx<'_, '_> {
     fn flush(&mut self) {
         let t = self.line.trim();
         if !t.is_empty() {
-            if let Some((_, Some(c))) = self.table.as_mut() {
+            if let Some(c) = self.table.as_mut().and_then(|t| t.cell.as_mut()) {
                 if !c.is_empty() {
                     c.push(' ');
                 }
@@ -312,7 +312,7 @@ impl Ctx<'_, '_> {
                 let text = self.inner(h, depth);
                 let text = text.trim();
                 if !text.is_empty() {
-                    if self.table.as_ref().is_some_and(|t| t.1.is_some()) {
+                    if self.table.as_ref().is_some_and(|t| t.cell.is_some()) {
                         self.line.push_str(text);
                         self.flush();
                     } else {
@@ -470,43 +470,102 @@ impl Ctx<'_, '_> {
             "table" => {
                 self.flush();
                 let outer = self.table.take();
-                self.table = Some((Vec::new(), None));
+                self.table = Some(HtmlTable::default());
                 self.children(h, depth);
-                let (rows, _) = self.table.take().unwrap_or_default();
+                let rows = self.table.take().unwrap_or_default().rows;
                 self.table = outer;
-                if let Some((_, Some(c))) = self.table.as_mut() {
+                if let Some(c) = self.table.as_mut().and_then(|t| t.cell.as_mut()) {
                     for r in rows {
-                        c.push_str(&r.join(" / "));
+                        c.push_str(&r.into_iter().filter(|c| !c.trim().is_empty()).collect::<Vec<_>>().join(" / "));
                         c.push(' ');
                     }
                 } else {
                     write_table(&mut self.out, &rows);
                 }
             }
-            "tr" => {
-                if let Some((rows, _)) = self.table.as_mut() {
-                    rows.push(Vec::new());
+            "thead" | "tbody" | "tfoot" => {
+                // A `rowspan` ends with its section.
+                if let Some(t) = self.table.as_mut() {
+                    t.spans.clear();
                 }
                 self.children(h, depth);
+            }
+            "tr" => {
+                if let Some(t) = self.table.as_mut() {
+                    t.rows.push(Vec::new());
+                }
+                self.children(h, depth);
+                if let Some(t) = self.table.as_mut() {
+                    t.end_row();
+                }
             }
             "td" | "th" => {
                 if self.table.is_some() {
                     self.flush();
-                    self.table.as_mut().unwrap().1 = Some(String::new());
+                    self.table.as_mut().unwrap().cell = Some(String::new());
                     self.children(h, depth);
                     self.flush();
-                    if let Some((rows, cell)) = self.table.as_mut() {
-                        let c = cell.take().unwrap_or_default();
-                        match rows.last_mut() {
-                            Some(r) => r.push(c),
-                            None => rows.push(vec![c]),
-                        }
+                    let span = |name| tag.attributes().get(name).flatten().and_then(|v| v.as_utf8_str().trim().parse::<usize>().ok());
+                    let (cols, rows) = (span("colspan").unwrap_or(1), span("rowspan").unwrap_or(1));
+                    if let Some(t) = self.table.as_mut() {
+                        let c = t.cell.take().unwrap_or_default();
+                        t.push_cell(c, cols, rows);
                     }
                 } else {
                     self.children(h, depth);
                 }
             }
             _ => self.children(h, depth),
+        }
+    }
+}
+
+/// A table being read. Cells merged with `colspan` / `rowspan` show their text once, and the
+/// other places they cover are left empty, so every value stays under its own header.
+#[derive(Default)]
+struct HtmlTable {
+    rows: Vec<Vec<String>>,
+    cell: Option<String>,
+    /// Rows below that a cell above still covers, by column.
+    spans: Vec<usize>,
+}
+
+const MAX_SPAN: usize = 100;
+
+impl HtmlTable {
+    /// Step over the places covered from above.
+    fn skip_covered(row: &mut Vec<String>, spans: &mut [usize]) {
+        while let Some(n) = spans.get_mut(row.len()).filter(|n| **n > 0) {
+            *n -= 1;
+            row.push(String::new());
+        }
+    }
+    fn push_cell(&mut self, text: String, cols: usize, rows: usize) {
+        if self.rows.is_empty() {
+            self.rows.push(Vec::new());
+        }
+        let Some(row) = self.rows.last_mut() else { return };
+        Self::skip_covered(row, &mut self.spans);
+        let col = row.len();
+        let end = col + cols.clamp(1, MAX_SPAN);
+        row.push(text);
+        row.resize(end, String::new());
+        // `rowspan="0"` covers the rest of the section.
+        let below = if rows == 0 { usize::MAX } else { rows - 1 };
+        if self.spans.len() < end {
+            self.spans.resize(end, 0);
+        }
+        self.spans[col..end].fill(below);
+    }
+    fn end_row(&mut self) {
+        let Some(row) = self.rows.last_mut() else { return };
+        // Places after the last cell that are still covered from above count this row too.
+        for n in self.spans.iter_mut().skip(row.len()) {
+            *n = n.saturating_sub(1);
+        }
+        // A title over the whole table often has a `colspan` larger than the table.
+        while row.len() > 1 && row.last().is_some_and(String::is_empty) {
+            row.pop();
         }
     }
 }
@@ -714,6 +773,36 @@ mod tests {
         // A main element too small next to the filtered page is passed over.
         let html = format!("<body><main><p>Hi</p></main><div><p>{BODY}</p><p>{BODY}</p></div></body>");
         assert_eq!(convert_opts(&html, ImgMode::Off, true).main_content, Some("without_chrome"));
+    }
+
+    #[test]
+    fn merged_cells_keep_their_columns() {
+        let t = |h: &str| convert(&format!("<table>{h}</table>")).content;
+        assert_eq!(
+            t(
+                "<tr><th>Region</th><th colspan=2>2025</th><th>Notes</th></tr><tr><td rowspan='2'>North</td><td>1</td><td>2</td><td>ok</td></tr>\
+               <tr><td>3</td><td>4</td><td>late</td></tr><tr><td>South</td><td>5</td></tr>"
+            ),
+            "| Region | 2025 |  | Notes |\n| --- | --- | --- | --- |\n| North | 1 | 2 | ok |\n|  | 3 | 4 | late |\n| South | 5 |  |  |\n\n"
+        );
+        // Both at once, and a span in the last column.
+        assert_eq!(
+            t(
+                "<tr><td>a</td><td rowspan=2 colspan=2>b</td><td rowspan=2>c</td></tr><tr><td>d</td></tr><tr><td>e</td><td>f</td><td>g</td><td>h</td></tr>"
+            ),
+            "| a | b |  | c |\n| --- | --- | --- | --- |\n| d |  |  |  |\n| e | f | g | h |\n\n"
+        );
+        // A span wider than the table adds no columns, and one longer than its section stops there.
+        assert_eq!(
+            t("<thead><tr><th colspan=100 rowspan=0>Title</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody>"),
+            "| Title |  |\n| --- | --- |\n| 1 | 2 |\n\n"
+        );
+        assert_eq!(t("<tr><td colspan=x rowspan=-1>1</td><td>2</td></tr>"), "| 1 | 2 |\n| --- | --- |\n\n");
+        // Nested tables keep to their own columns.
+        assert_eq!(
+            t("<tr><td rowspan=2>a</td><td><table><tr><td colspan=3>x</td><td>y</td></tr></table></td></tr><tr><td>b</td></tr>"),
+            "| a | x / y |\n| --- | --- |\n|  | b |\n\n"
+        );
     }
 
     #[test]

@@ -520,3 +520,29 @@ pub fn rtf() -> Vec<u8> {
 \pard Thanks.\par}"
         .to_vec()
 }
+
+/// DOCX with text boxes as Word writes them (`mc:Choice` and an `mc:Fallback` copy): inside a
+/// bold run of a paragraph, inside a table cell that spans two columns, and nested.
+pub fn docx_text_boxes() -> Vec<u8> {
+    let p = |t: &str| format!(r#"<w:p><w:r><w:t xml:space="preserve">{t}</w:t></w:r></w:p>"#);
+    let shape = |inner: &str| {
+        format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>{inner}</w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>{inner}</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent>"#
+        )
+    };
+    let grid = r#"<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="3"/></w:tcPr><w:p/></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>k</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>v</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let body = format!(
+        r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Before </w:t>{}<w:t>the box.</w:t></w:r><w:r><w:t xml:space="preserve"> After it.</w:t></w:r></w:p>{}<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Wide</w:t></w:r><w:r>{}</w:r></w:p>{grid}</w:tc><w:tc>{}</w:tc></w:tr><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl><w:p><w:r><mc:AlternateContent><mc:Choice Requires="new"><w:drawing/></mc:Choice><mc:Fallback><w:t>Shown instead.</w:t></mc:Fallback></mc:AlternateContent></w:r></w:p>"#,
+        shape(&format!("{}{}", p("Box one."), p("Box two."))),
+        p("Next paragraph."),
+        shape(&format!("<w:p><w:r><w:t>Outer</w:t></w:r><w:r>{}</w:r></w:p>", shape(&p("Inner")))),
+        p("Last"),
+        p("1"),
+        p("2"),
+        p("3"),
+    );
+    let doc = format!(
+        r#"<?xml version="1.0"?><w:document {W} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}</w:body></w:document>"#
+    );
+    zip(&[("[Content_Types].xml", "<Types/>".into()), ("word/document.xml", doc)])
+}

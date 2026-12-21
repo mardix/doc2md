@@ -126,3 +126,14 @@ async fn chunks_of_a_long_sheet_repeat_the_header() {
     assert!(sales.len() > 5, "{}", sales.len());
     assert!(sales.iter().all(|c| c.contains("| Region | Revenue | Total |\n| --- | --- | --- |\n| North East |")), "{sales:?}");
 }
+
+#[tokio::test]
+async fn docx_text_boxes_keep_the_paragraph_around_them() {
+    let s = server().await;
+    let r = convert(&s, "boxes.docx", &fixtures::docx_text_boxes()).await;
+    assert_eq!(
+        r["content"],
+        "**Before the box.** After it.\n\nBox one.\n\nBox two.\n\nNext paragraph.\n\n\
+         | Wide<br>Outer<br><br>Inner<br> /  / <br>k / v |  | Last |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n\nShown instead.\n"
+    );
+}

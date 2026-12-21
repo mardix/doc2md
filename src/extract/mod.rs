@@ -27,7 +27,7 @@ use std::path::Path;
 
 /// Part of the cache key: bump it when extraction output changes (prompts, chunking), so results
 /// produced by older logic are not served from the cache.
-pub const EXTRACTOR_VERSION: &str = "3";
+pub const EXTRACTOR_VERSION: &str = "4";
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct PageCount {
