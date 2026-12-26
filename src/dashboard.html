@@ -252,9 +252,9 @@
   <div id="login" class="card">
     <span class="brand"><i></i>DOC2MD</span>
     <h1>Dashboard</h1>
-    <div class="muted">Enter the access token (<code>DOC2MD_TOKEN</code>). It is kept only in this browser tab.</div>
+    <div class="muted">Enter the access key (<code>DOC2MD_ACCESS_KEY</code>). It is kept only in this browser tab.</div>
     <form id="loginForm">
-      <input id="token" type="password" autocomplete="current-password" placeholder="Access token" required>
+      <input id="token" type="password" autocomplete="current-password" placeholder="Access key" required>
       <button class="btn primary" type="submit">Open dashboard</button>
       <div class="error" id="loginError" style="margin-top:10px"></div>
     </form>
@@ -548,6 +548,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const KEY = "doc2md.token";
+  const OPEN = document.body.hasAttribute("data-open"); // DOC2MD_NO_AUTH=true
   // Saved under the name before the rename.
   for (const s of ["localStorage", "sessionStorage"]) {
     try {
@@ -632,7 +633,7 @@
       headers: { "Content-Type": "application/json", "X-ACCESS-TOKEN": sessionStorage.getItem(KEY) || "" },
       body: JSON.stringify({ operation, payload, options }),
     });
-    if (r.status === 401) { signOut("Invalid token."); throw new Error("unauthorized"); }
+    if (r.status === 401) { signOut("Invalid access key."); throw new Error("unauthorized"); }
     const body = await r.json();
     if (!body.ok) {
       const e = new Error(body.error ? body.error.message : "request failed");
@@ -643,13 +644,13 @@
     return body.data;
   }
 
-  // A file served with the token (zips, run rows), saved through a temporary link.
+  // A file served with the access key (zips, run rows), saved through a temporary link.
   async function download(path, fallbackName, btn) {
     const label = btn.textContent;
     btn.disabled = true; btn.textContent = "Downloading…";
     try {
       const r = await fetch(path, { headers: { "X-ACCESS-TOKEN": sessionStorage.getItem(KEY) || "" } });
-      if (r.status === 401) { signOut("Invalid token."); return; }
+      if (r.status === 401) { signOut("Invalid access key."); return; }
       if (!r.ok) throw new Error(await r.text() || "download failed");
       const name = ((r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/) || [])[1] || fallbackName;
       const url = URL.createObjectURL(await r.blob());
@@ -1359,6 +1360,7 @@
   function start() {
     $("loginWrap").classList.add("hidden");
     $("app").classList.remove("hidden");
+    $("logout").classList.toggle("hidden", OPEN);
     route();
     clearInterval(timer);
     timer = setInterval(() => { if (!document.hidden) refresh(); }, 5000);
@@ -1422,7 +1424,7 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
 
   setOp("convert");
-  if (sessionStorage.getItem(KEY)) start(); else signOut();
+  if (OPEN || sessionStorage.getItem(KEY)) start(); else signOut();
 })();
 </script>
 </body>

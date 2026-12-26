@@ -411,9 +411,33 @@ async fn stats_and_dashboard() {
     assert_eq!(r.status(), 200);
     assert!(r.headers()["content-security-policy"].to_str().unwrap().contains("connect-src 'self'"));
     let html = r.text().await.unwrap();
-    assert!(html.contains("DOC2MD dashboard") && !html.contains(TOKEN));
+    assert!(html.contains("DOC2MD dashboard") && !html.contains(TOKEN) && html.contains("<body>"));
     let r = s.client.post(format!("{}/rpc", s.url)).json(&json!({"operation": "stats"})).send().await.unwrap();
     assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn no_auth() {
+    let s = server_with(None, None, |v| {
+        v.insert("DOC2MD_NO_AUTH".into(), "true".into());
+    })
+    .await;
+    // No header needed, and one that is sent anyway is ignored.
+    let call = |token: Option<&str>| {
+        let r = s.client.post(format!("{}/rpc", s.url)).json(&json!({"operation": "stats"}));
+        token.map_or(r.try_clone().unwrap(), |t| r.header("x-access-token", t)).send()
+    };
+    assert_eq!(call(None).await.unwrap().status(), 200);
+    assert_eq!(call(Some("anything")).await.unwrap().status(), 200);
+    for path in ["/metrics", "/_/db"] {
+        assert_eq!(s.client.get(format!("{}{path}", s.url)).send().await.unwrap().status(), 200, "{path}");
+    }
+    // The dashboard skips its sign-in form.
+    let html = s.client.get(format!("{}/_/dashboard", s.url)).send().await.unwrap().text().await.unwrap();
+    assert!(html.contains("<body data-open>"));
+    // Another website still can't post a form to it from someone's browser.
+    let r = s.client.post(format!("{}/rpc", s.url)).header("content-type", "text/plain").body(r#"{"operation":"stats"}"#);
+    assert_eq!(r.send().await.unwrap().status(), 415);
 }
 
 #[cfg(feature = "webhooks")]

@@ -1,11 +1,14 @@
 services:
   doc2md:
-    image: ghcr.io/mardix/doc2md:latest
+    image: ghcr.io/mac6labs/doc2md:latest
     container_name: doc2md
     restart: unless-stopped
     environment:
-      # Required: access token (at least 16 characters).
-      DOC2MD_TOKEN: ${DOC2MD_TOKEN:?set DOC2MD_TOKEN}
+      # Required: access key (at least 6 characters). For a private setup without one, see
+      # "Running without an access key" in the README.
+      DOC2MD_ACCESS_KEY: ${DOC2MD_ACCESS_KEY:?set DOC2MD_ACCESS_KEY}
+      # Required: encrypts stored secrets. Create it once: openssl rand -base64 32
+      DOC2MD_ENCRYPTION_KEY: ${DOC2MD_ENCRYPTION_KEY:?set DOC2MD_ENCRYPTION_KEY}
       # Default LLM for PDFs, images, titles, summaries and extraction.
       # openai, gemini, anthropic, or any name for an OpenAI-compatible API (then set DOC2MD_LLM_BASE_URL).
       DOC2MD_LLM_PROVIDER: ${DOC2MD_LLM_PROVIDER:-openai}

@@ -72,7 +72,10 @@ pub struct Multipliers {
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub token: Secret<String>,
+    /// Always set unless `no_auth`.
+    pub access_key: Option<Secret<String>>,
+    /// No access key is checked: every caller is trusted.
+    pub no_auth: bool,
     pub bind: String,
     pub data_dir: PathBuf,
     pub database_url: Secret<String>,
@@ -118,20 +121,24 @@ fn var(vars: &Vars, name: &str) -> Option<String> {
     vars.get(&format!("DOC2MD_{name}")).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-/// Settings were named `DOCVISION_*` before. One that is still set under its old name only would
-/// be ignored (a lost encryption key makes stored jobs unreadable), so it stops startup.
+/// Settings were named `DOCVISION_*` before, and the access key `DOC2MD_TOKEN`. One that is still
+/// set under its old name only would be ignored (a lost encryption key makes stored jobs
+/// unreadable), so it stops startup.
 fn reject_old_names(vars: &Vars) -> Result<(), String> {
-    let old: Vec<&str> = vars
+    let old: Vec<String> = vars
         .iter()
         .filter(|(_, v)| !v.trim().is_empty())
-        .filter_map(|(k, _)| k.strip_prefix("DOCVISION_"))
-        .filter(|name| !vars.contains_key(&format!("DOC2MD_{name}")))
+        .filter_map(|(k, _)| {
+            let new = match k.strip_prefix("DOCVISION_") {
+                Some("TOKEN") => "DOC2MD_ACCESS_KEY".into(),
+                Some(name) => format!("DOC2MD_{name}"),
+                None if k == "DOC2MD_TOKEN" => "DOC2MD_ACCESS_KEY".into(),
+                None => return None,
+            };
+            (!vars.contains_key(&new)).then(|| format!("{k} to {new}"))
+        })
         .collect();
-    if old.is_empty() {
-        return Ok(());
-    }
-    let names: Vec<String> = old.iter().map(|n| format!("DOCVISION_{n}")).collect();
-    Err(format!("settings are now named DOC2MD_* instead of DOCVISION_*; rename: {}", names.join(", ")))
+    if old.is_empty() { Ok(()) } else { Err(format!("some settings have a new name; rename {}", old.join(", "))) }
 }
 
 /// The default SQLite file. One from before the rename (`docvision.sqlite`) is taken over.
@@ -174,6 +181,23 @@ fn crawl_store(vars: &Vars) -> Result<Option<String>, String> {
     })?;
     let dir = std::fs::canonicalize(&dir).map_err(|e| format!("DOC2MD_CRAWL_STORE: {e}"))?;
     Ok(Some(dir.display().to_string()))
+}
+
+/// `DOC2MD_ENCRYPTION_KEY`, which has no default: the error offers a new random key to copy.
+fn encryption_key(vars: &Vars) -> Result<[u8; 32], String> {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let given = var(vars, "ENCRYPTION_KEY");
+    if let Some(key) = given.as_ref().and_then(|k| b64.decode(k).ok()).and_then(|b| b.try_into().ok()) {
+        return Ok(key);
+    }
+    let mut new = [0u8; 32];
+    getrandom::getrandom(&mut new).map_err(|e| format!("cannot create an encryption key: {e}"))?;
+    Err(format!(
+        "DOC2MD_ENCRYPTION_KEY {}. Here is a new random one to copy into your settings (keep it secret, and keep the same one from then on):\n\nDOC2MD_ENCRYPTION_KEY={}\n",
+        if given.is_some() { "must be 32 bytes, base64-encoded" } else { "is required" },
+        b64.encode(new)
+    ))
 }
 
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
@@ -300,31 +324,24 @@ impl Config {
 
     pub fn from_vars(vars: &Vars) -> Result<Config, String> {
         reject_old_names(vars)?;
-        let token = var(vars, "TOKEN").ok_or("DOC2MD_TOKEN is required (run scripts/setup-env.sh)")?;
-        if token.len() < 6 {
-            return Err("DOC2MD_TOKEN must be at least 6 characters".into());
+        let no_auth = get(vars, "NO_AUTH", false, |s| match s.to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(format!("must be true or false, not `{s}`")),
+        })?;
+        let access_key = var(vars, "ACCESS_KEY");
+        if access_key.is_none() && !no_auth {
+            return Err("DOC2MD_ACCESS_KEY is required (run scripts/setup-env.sh), or set DOC2MD_NO_AUTH=true on a private network".into());
+        }
+        if access_key.as_ref().is_some_and(|k| k.len() < 6) {
+            return Err("DOC2MD_ACCESS_KEY must be at least 6 characters".into());
         }
         let data_dir = PathBuf::from(var(vars, "DATA_DIR").unwrap_or_else(|| "./data".into()));
         let database_url = match var(vars, "DATABASE_URL") {
             Some(url) => url,
             None => format!("sqlite://{}?mode=rwc", sqlite_file(&data_dir)?.display()),
         };
-        let encryption_key = match var(vars, "ENCRYPTION_KEY") {
-            Some(k) => {
-                use base64::Engine;
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(&k)
-                    .ok()
-                    .filter(|b| b.len() == 32)
-                    .ok_or("DOC2MD_ENCRYPTION_KEY must be 32 bytes, base64-encoded")?;
-                let mut a = [0u8; 32];
-                a.copy_from_slice(&bytes);
-                a
-            }
-            // Stable default derived from the token so restarts can decrypt.
-            // Context string predates the rename; changing it would break decryption of stored data.
-            None => blake3::derive_key("doc2md-llm-ws encryption key v1", token.as_bytes()),
-        };
+        let encryption_key = encryption_key(vars)?;
         let mem_default = memory_limit() * 6 / 10;
         let memory_budget = match var(vars, "MEMORY_BUDGET") {
             Some(v) if v.ends_with('%') => {
@@ -339,7 +356,8 @@ impl Config {
         let providers = load_providers(vars)?;
         let default_provider = providers.keys().next().cloned();
         let cfg = Config {
-            token: Secret(token),
+            access_key: access_key.map(Secret),
+            no_auth,
             bind: var(vars, "BIND").unwrap_or_else(|| "0.0.0.0:4242".into()),
             data_dir,
             database_url: Secret(database_url),
@@ -396,6 +414,8 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
     #[test]
     fn parses_units() {
         assert_eq!(parse_duration("10ms").unwrap(), Duration::from_millis(10));
@@ -408,7 +428,8 @@ mod tests {
     #[test]
     fn default_llm() {
         let mut v = Vars::new();
-        v.insert("DOC2MD_TOKEN".into(), "0123456789abcdef0".into());
+        v.insert("DOC2MD_ACCESS_KEY".into(), "0123456789abcdef0".into());
+        v.insert("DOC2MD_ENCRYPTION_KEY".into(), KEY.into());
         v.insert("DOC2MD_LLM_API_KEY".into(), "k".into());
         assert!(Config::from_vars(&v).unwrap().providers.is_empty(), "no model -> no LLM");
         v.insert("DOC2MD_LLM_MODEL".into(), "m".into());
@@ -427,14 +448,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("doc2md-config-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut v = Vars::new();
-        v.insert("DOC2MD_TOKEN".into(), "0123456789abcdef0".into());
+        v.insert("DOC2MD_ACCESS_KEY".into(), "0123456789abcdef0".into());
+        v.insert("DOC2MD_ENCRYPTION_KEY".into(), KEY.into());
         v.insert("DOC2MD_DATA_DIR".into(), dir.to_str().unwrap().into());
         v.insert("DOCVISION_TOKEN".into(), "secret-old-value".into());
         assert!(Config::from_vars(&v).is_ok(), "set under both names");
         v.insert("DOCVISION_ENCRYPTION_KEY".into(), "secret-old-value".into());
+        v.remove("DOC2MD_ENCRYPTION_KEY");
         let e = Config::from_vars(&v).unwrap_err();
-        assert!(e.contains("DOCVISION_ENCRYPTION_KEY") && !e.contains("DOCVISION_TOKEN") && !e.contains("secret-old"), "{e}");
+        assert!(e.contains("DOCVISION_ENCRYPTION_KEY to DOC2MD_ENCRYPTION_KEY"), "{e}");
+        assert!(!e.contains("DOCVISION_TOKEN") && !e.contains("secret-old"), "{e}");
         v.remove("DOCVISION_ENCRYPTION_KEY");
+        v.insert("DOC2MD_ENCRYPTION_KEY".into(), KEY.into());
+        // The access key had two earlier names.
+        let key = v.remove("DOC2MD_ACCESS_KEY").unwrap();
+        v.insert("DOC2MD_TOKEN".into(), "secret-old-value".into());
+        let e = Config::from_vars(&v).unwrap_err();
+        assert!(e.contains("DOC2MD_TOKEN to DOC2MD_ACCESS_KEY") && e.contains("DOCVISION_TOKEN to DOC2MD_ACCESS_KEY"), "{e}");
+        v.insert("DOC2MD_ACCESS_KEY".into(), key);
 
         // The database from before the rename is taken over, with its write-ahead log.
         std::fs::write(dir.join("docvision.sqlite"), "db").unwrap();
@@ -451,9 +482,48 @@ mod tests {
     }
 
     #[test]
+    fn no_auth() {
+        let mut v = Vars::new();
+        v.insert("DOC2MD_ENCRYPTION_KEY".into(), KEY.into());
+        for off in [None, Some("false"), Some("")] {
+            off.map(|o| v.insert("DOC2MD_NO_AUTH".into(), o.into()));
+            assert!(Config::from_vars(&v).unwrap_err().contains("DOC2MD_ACCESS_KEY is required"), "{off:?}");
+        }
+        v.insert("DOC2MD_NO_AUTH".into(), "yes please".into());
+        assert!(Config::from_vars(&v).unwrap_err().contains("true or false"));
+        v.insert("DOC2MD_NO_AUTH".into(), "true".into());
+        let c = Config::from_vars(&v).unwrap();
+        assert!(c.no_auth && c.access_key.is_none());
+        v.insert("DOC2MD_ACCESS_KEY".into(), "abc".into());
+        assert!(Config::from_vars(&v).unwrap_err().contains("at least 6"), "a short access key is still refused");
+    }
+
+    #[test]
+    fn encryption_key_is_required() {
+        let mut v = Vars::new();
+        v.insert("DOC2MD_ACCESS_KEY".into(), "0123456789abcdef0".into());
+        let suggested = |v: &Vars| {
+            let e = Config::from_vars(v).unwrap_err();
+            (e.lines().find_map(|l| l.strip_prefix("DOC2MD_ENCRYPTION_KEY=")).expect("a key to copy").to_string(), e)
+        };
+        let (key, e) = suggested(&v);
+        assert!(e.contains("is required"), "{e}");
+        assert_ne!(key, suggested(&v).0, "random every time");
+        v.insert("DOC2MD_ENCRYPTION_KEY".into(), "too-short".into());
+        let (_, e) = suggested(&v);
+        assert!(e.contains("32 bytes") && !e.contains("too-short"), "{e}");
+        // The suggested key works, and the access key plays no part in it.
+        v.insert("DOC2MD_ENCRYPTION_KEY".into(), key);
+        let a = Config::from_vars(&v).unwrap();
+        v.insert("DOC2MD_ACCESS_KEY".into(), "another-access-key".into());
+        assert_eq!(Config::from_vars(&v).unwrap().encryption_key.0, a.encryption_key.0);
+    }
+
+    #[test]
     fn crawl_store_folders() {
         let mut v = Vars::new();
-        v.insert("DOC2MD_TOKEN".into(), "0123456789abcdef0".into());
+        v.insert("DOC2MD_ACCESS_KEY".into(), "0123456789abcdef0".into());
+        v.insert("DOC2MD_ENCRYPTION_KEY".into(), KEY.into());
         let rel = format!("target/crawl-store-test-{}", std::process::id());
         v.insert("DOC2MD_CRAWL_STORE".into(), rel.clone());
         let c = Config::from_vars(&v).unwrap();

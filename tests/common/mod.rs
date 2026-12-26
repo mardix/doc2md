@@ -31,7 +31,8 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 pub fn base_vars(dir: &std::path::Path, mock_url: &str) -> Vars {
     let mut v = Vars::new();
     for (k, val) in [
-        ("DOC2MD_TOKEN", TOKEN),
+        ("DOC2MD_ACCESS_KEY", TOKEN),
+        ("DOC2MD_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="),
         ("DOC2MD_DATA_DIR", dir.to_str().unwrap()),
         ("DOC2MD_LLM_PROVIDER", "openai"),
         ("DOC2MD_LLM_BASE_URL", mock_url),

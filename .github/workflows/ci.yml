@@ -89,7 +89,7 @@ jobs:
         run: |
           size=$(docker image inspect doc2md:core --format '{{.Size}}')
           echo "core image: $((size/1048576)) MiB"; test "$size" -le $((25*1048576))
-          docker run -d --name d2m --read-only -e DOC2MD_TOKEN=ci-token-0123456789abcdef -v d2m:/data -p 4242:4242 doc2md:core
+          docker run -d --name d2m --read-only -e DOC2MD_ACCESS_KEY=ci-token-0123456789abcdef -e DOC2MD_ENCRYPTION_KEY="$(openssl rand -base64 32)" -v d2m:/data -p 4242:4242 doc2md:core
           for i in $(seq 1 50); do curl -sf localhost:4242/livez && break; sleep 0.1; done
           sleep 1
           pid=$(docker inspect -f '{{.State.Pid}}' d2m)

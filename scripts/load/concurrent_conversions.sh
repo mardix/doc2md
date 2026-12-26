@@ -8,7 +8,7 @@ set -eu
 : "${SOURCE:?set SOURCE to an absolute path of a PDF}"
 ids=""
 for i in $(seq 1 "$N"); do
-  id=$(curl -s -H "X-ACCESS-TOKEN: $DOC2MD_TOKEN" -H 'Content-Type: application/json' \
+  id=$(curl -s -H "X-ACCESS-TOKEN: $DOC2MD_ACCESS_KEY" -H 'Content-Type: application/json' \
     -d "{\"operation\":\"convert\",\"payload\":{\"source\":\"$SOURCE\"},\"options\":{\"cache\":\"bypass\",\"gen_summary\":false,\"gen_title\":false}}" \
     "$DOC2MD_URL/rpc" | sed -n 's/.*"job_id":"\([^"]*\)".*/\1/p')
   ids="$ids $id"
@@ -17,7 +17,7 @@ echo "submitted $N"
 done_n=0
 for id in $ids; do
   while :; do
-    st=$(curl -s -H "X-ACCESS-TOKEN: $DOC2MD_TOKEN" -H 'Content-Type: application/json' \
+    st=$(curl -s -H "X-ACCESS-TOKEN: $DOC2MD_ACCESS_KEY" -H 'Content-Type: application/json' \
       -d "{\"operation\":\"job.wait\",\"payload\":{\"job_id\":\"$id\",\"timeout_ms\":30000}}" "$DOC2MD_URL/rpc" | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p' | head -1)
     case "$st" in completed|partial|failed) break;; esac
   done

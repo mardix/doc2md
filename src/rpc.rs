@@ -124,13 +124,14 @@ impl RateCap {
     }
 }
 
-pub fn hash_token(t: &str) -> [u8; 32] {
+pub fn hash_key(t: &str) -> [u8; 32] {
     *blake3::hash(t.as_bytes()).as_bytes()
 }
 
 pub fn authorized(app: &App, headers: &HeaderMap) -> bool {
+    let Some(expected) = &app.access_key_hash else { return true };
     let Some(v) = headers.get("x-access-token") else { return false };
-    hash_token(v.to_str().unwrap_or("")).ct_eq(&app.token_hash).into()
+    hash_key(v.to_str().unwrap_or("")).ct_eq(expected).into()
 }
 
 const UPLOAD_KEYS: &[&str] = &["file", "content_base64", "file_data", "file_content", "base64", "data_url", "upload"];
@@ -162,10 +163,12 @@ pub async fn livez() -> &'static str {
 }
 
 /// Self-contained activity dashboard. The page itself is public; all data is fetched from
-/// `/rpc` with the token the user enters (kept in the tab's sessionStorage).
-pub async fn dashboard() -> Response {
+/// `/rpc` with the access key the user enters (kept in the tab's sessionStorage). With
+/// `DOC2MD_NO_AUTH=true`, `data-open` makes the page skip the sign-in form.
+pub async fn dashboard(State(app): State<Arc<App>>) -> Response {
     const PAGE: &str = include_str!("dashboard.html");
-    let mut r = Response::new(Body::from(PAGE));
+    let page = if app.access_key_hash.is_some() { Body::from(PAGE) } else { Body::from(PAGE.replacen("<body>", "<body data-open>", 1)) };
+    let mut r = Response::new(page);
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     h.insert(
@@ -187,7 +190,7 @@ pub async fn metrics(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
     r
 }
 
-/// `GET /_/images/{file}`: an extracted image (token required). Files are named by content
+/// `GET /_/images/{file}`: an extracted image (access key required). Files are named by content
 /// hash; they are served with a sandboxing CSP so an SVG can never run script on this origin.
 pub async fn image_file(
     State(app): State<Arc<App>>,
@@ -229,7 +232,7 @@ pub async fn image_file(
     r
 }
 
-/// `GET /_/jobs/{job_id}/zip`: the zip of a job without a destination (token required).
+/// `GET /_/jobs/{job_id}/zip`: the zip of a job without a destination (access key required).
 pub async fn zip_file(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -262,7 +265,7 @@ pub async fn zip_file(
     r
 }
 
-/// `GET /_/jobs/{job_id}/pages.jsonl`: a job's rows as JSON Lines (token required): the pages a
+/// `GET /_/jobs/{job_id}/pages.jsonl`: a job's rows as JSON Lines (access key required): the pages a
 /// crawl run produced, or the one row of a `convert` job.
 pub async fn pages_file(
     State(app): State<Arc<App>>,
@@ -291,7 +294,7 @@ pub async fn pages_file(
     r
 }
 
-/// `GET /_/db`: download a snapshot of the SQLite database (token required).
+/// `GET /_/db`: download a snapshot of the SQLite database (access key required).
 pub async fn db_download(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if !authorized(&app, &headers) {
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();

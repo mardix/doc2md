@@ -37,7 +37,8 @@ use tokio::sync::{Semaphore, watch};
 
 pub struct App {
     pub cfg: Config,
-    pub token_hash: [u8; 32],
+    /// `None` with `DOC2MD_NO_AUTH=true`: every request is accepted.
+    pub access_key_hash: Option<[u8; 32]>,
     pub db: db::Db,
     pub writer: writer::Writer,
     pub metrics: Arc<metrics::Metrics>,
@@ -82,6 +83,9 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
     let t0 = Instant::now();
     let step =
         |name: &str| tracing::debug!(target: "doc2md::startup", step = name, elapsed_us = t0.elapsed().as_micros() as u64, "startup");
+    if cfg.no_auth {
+        tracing::warn!(target: "doc2md", "DOC2MD_NO_AUTH is on: anyone who can reach this service has full access to it");
+    }
     for d in [cfg.data_dir.clone(), cfg.data_dir.join("staging"), cfg.data_dir.join("results"), cfg.data_dir.join("images")] {
         std::fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     }
@@ -93,7 +97,7 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
     step("writer_started");
     let (shutdown, shutdown_rx) = watch::channel(false);
     let app = Arc::new(App {
-        token_hash: rpc::hash_token(cfg.token.expose()),
+        access_key_hash: cfg.access_key.as_ref().filter(|_| !cfg.no_auth).map(|k| rpc::hash_key(k.expose())),
         history_key: blake3::derive_key("doc2md-llm-ws history cursor v1", cfg.encryption_key.expose()),
         job_slots: Arc::new(Semaphore::new(cfg.max_concurrent_jobs)),
         running_jobs: Default::default(),

@@ -33,8 +33,8 @@ cargo build $build_flag --bin doc2md
 bin="$CARGO_TARGET_DIR/$profile/doc2md"
 
 # Values from .env (real environment variables still win inside the service).
-env_get() { grep -E "^$1=" .env | tail -1 | cut -d= -f2-; }
-token="${DOC2MD_TOKEN:-$(env_get DOC2MD_TOKEN)}"
+env_get() { { grep -E "^$1=" .env || true; } | tail -1 | cut -d= -f2-; }
+token="${DOC2MD_ACCESS_KEY:-$(env_get DOC2MD_ACCESS_KEY)}"
 bind="${DOC2MD_BIND:-$(env_get DOC2MD_BIND)}"
 bind="${bind:-0.0.0.0:4242}"
 port="${bind##*:}"
@@ -57,11 +57,13 @@ fi
 
 [ "$profile" = debug ] && export DOC2MD_LOG_FORMAT="${DOC2MD_LOG_FORMAT:-text}"
 
+auth=""
+[ -n "$token" ] && auth=" -H \"X-ACCESS-TOKEN: $token\""
 cat <<EOF
 
 doc2md on http://127.0.0.1:$port  (data: $(env_get DOC2MD_DATA_DIR || true))
 Try:
-  curl -s localhost:$port/rpc -H "X-ACCESS-TOKEN: $token" -H 'Content-Type: application/json' \\
+  curl -s localhost:$port/rpc$auth -H 'Content-Type: application/json' \\
     -d '{"operation":"convert","payload":{"source":"$PWD/README.md"},"options":{"execution":"sync","summary_method":"local","title_method":"local"}}'
 
 EOF

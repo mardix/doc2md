@@ -15,7 +15,7 @@ One binary, ~10 MiB idle, ~25 ms startup, SQLite by default.
 ## Quick start
 
 ```bash
-./scripts/setup-env.sh          # creates .env with a random token
+./scripts/setup-env.sh          # creates .env with a random access key and encryption key
 ./scripts/run-local.sh          # builds and starts on :4242
 ./scripts/run-local.sh --mock   # same, with a fake LLM (no API key needed)
 ```
@@ -24,15 +24,16 @@ One binary, ~10 MiB idle, ~25 ms startup, SQLite by default.
 
 ## Configuration
 
-Set these as environment variables or in `.env`. Only `DOC2MD_TOKEN` is required.
+Set these as environment variables or in `.env`. Only `DOC2MD_ACCESS_KEY` and `DOC2MD_ENCRYPTION_KEY` are required.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DOC2MD_TOKEN` | — | Access token, at least 6 characters. Use a long random one (`scripts/setup-env.sh` makes 40) for anything reachable from a network |
+| `DOC2MD_ACCESS_KEY` | — | Access key: the password for the dashboard and every request. At least 6 characters. Use a long random one (`scripts/setup-env.sh` makes 40) for anything reachable from a network |
+| `DOC2MD_NO_AUTH` | `false` | `true` turns the access check off, and `DOC2MD_ACCESS_KEY` is then optional. Only for a private network: see [Running without an access key](#running-without-an-access-key) |
 | `DOC2MD_BIND` | `0.0.0.0:4242` | Listen address |
 | `DOC2MD_DATA_DIR` | `./data` | Database, downloads, results |
 | `DOC2MD_DATABASE_URL` | SQLite in `DATA_DIR` | `postgres://…` needs the `postgres` feature |
-| `DOC2MD_ENCRYPTION_KEY` | derived from token | 32 bytes, base64. Encrypts stored secrets |
+| `DOC2MD_ENCRYPTION_KEY` | — | Encrypts stored secrets (S3 credentials, API keys and webhook headers of queued jobs). 32 bytes, base64: `openssl rand -base64 32`. Without it the service stops and logs a random one to copy. Keep the same key: jobs queued under another one can't be decrypted |
 | `DOC2MD_LOG_LEVEL` | `info` | |
 | `DOC2MD_LOG_FORMAT` | `json` | `json` or `text` |
 | `DOC2MD_MEMORY_BUDGET` | 60% of memory | Size or percent |
@@ -76,17 +77,17 @@ Requests can override any of these with the `llm_*` options.
 
 | Route | Auth | Purpose |
 | --- | --- | --- |
-| `POST /rpc` | token | All operations (below) |
-| `GET /_/dashboard` | token, entered in the page | Dashboard: live activity, in-progress requests, paginated request history and failures (filter by requester, operation, format, status) with file paths and sizes, and forms to run `convert`, `summarize`, `chunk` and `extract` |
+| `POST /rpc` | access key | All operations (below) |
+| `GET /_/dashboard` | access key, entered in the page | Dashboard: live activity, in-progress requests, paginated request history and failures (filter by requester, operation, format, status) with file paths and sizes, and forms to run `convert`, `summarize`, `chunk` and `extract` |
 | `GET /_/doc` | none | This README as a web page |
-| `GET /_/images/{file}` | token | An extracted image, by the file name listed in a result's `images` |
-| `GET /_/jobs/{job_id}/zip` | token | The zip of a job without a destination (see [Zip](#zip)) |
-| `GET /_/jobs/{job_id}/pages.jsonl` | token | A job's rows as JSON Lines: one line for `convert`, one per page for a crawl run |
-| `GET /_/db` | token | Download a snapshot of the SQLite database (the dashboard has a button for it). `404` when the database is PostgreSQL |
-| `GET /metrics` | token | Prometheus metrics |
+| `GET /_/images/{file}` | access key | An extracted image, by the file name listed in a result's `images` |
+| `GET /_/jobs/{job_id}/zip` | access key | The zip of a job without a destination (see [Zip](#zip)) |
+| `GET /_/jobs/{job_id}/pages.jsonl` | access key | A job's rows as JSON Lines: one line for `convert`, one per page for a crawl run |
+| `GET /_/db` | access key | Download a snapshot of the SQLite database (the dashboard has a button for it). `404` when the database is PostgreSQL |
+| `GET /metrics` | access key | Prometheus metrics |
 | `GET /livez` | none | `200 ok` while the process is up |
 
-The token goes in the `X-ACCESS-TOKEN` header.
+The access key goes in the `X-ACCESS-TOKEN` header. With `DOC2MD_NO_AUTH=true`, no route needs it and the header is ignored.
 
 <br>
 
@@ -537,7 +538,7 @@ Revenue grew 12% this quarter.
 - **Formats are kept as stored:** PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, EMF or WMF. Nothing is re-encoded.
 - **Where the files go:**
   - With a destination, they are written to an `images/` folder next to the `.jsonl` file, so the references work once the content is saved next to it. The result's `images_dir` says where.
-  - Without one, download them with `GET /_/images/{file}` (token required). They are kept as long as results (`DOC2MD_RESULT_RETENTION`).
+  - Without one, download them with `GET /_/images/{file}` (access key required). They are kept as long as results (`DOC2MD_RESULT_RETENTION`).
 - **In the result**, `images` lists each one:
 
   ```json
@@ -1042,7 +1043,7 @@ Without `body`, a short event is sent: `event_id`, `event`, `job_id`, `request_i
 
 ## Security
 
-The access token grants full use of the service, so treat it like a password and give it only to trusted callers. With it, a caller can:
+The access key grants full use of the service, so treat it like a password and give it only to trusted callers. With it (or with `DOC2MD_NO_AUTH=true`, anyone who can reach the service), a caller can:
 
 - **Read local files** the service can read (by absolute path). `/proc`, `/sys` and `/dev` are always refused, after symlinks are resolved, so the process environment and its secrets can't be read. In Docker the service sees only its image and what you mount; mount document folders read-only.
 - **Write destinations** (`.jsonl` and `.md` files and `images/`) anywhere the service can write, replacing existing files of those names unless `overwrite: false`. In Docker, that's `/data` and any writable mounts.
@@ -1053,7 +1054,7 @@ The access token grants full use of the service, so treat it like a password and
 
 What the service guarantees:
 
-- The token is compared in constant time. Tokens, API keys, S3 credentials and webhook headers/secrets are never logged and never stored in plain text: job secrets are encrypted, and history keeps no credentials, signed URL queries, document content or prompts.
+- The access key is compared in constant time. Access keys, API keys, S3 credentials and webhook headers/secrets are never logged and never stored in plain text: job secrets are encrypted, and history keeps no credentials, signed URL queries, document content or prompts.
 - The server's LLM API key is only ever sent to the configured LLM endpoint. A request that points `llm_base_url` elsewhere must bring its own `llm_api_key`.
 - API keys echoed in provider error messages are masked.
 - Uploads, archives (zip-bomb limits), images (pixel limits), PDFs (page limits) and request bodies are bounded. The Docker image runs as non-root on a read-only filesystem.
@@ -1089,11 +1090,12 @@ cargo build --release --no-default-features --features s3,webhooks,pdf-native
 ```yaml
 services:
   doc2md:
-    image: ghcr.io/mardix/doc2md:latest
+    image: ghcr.io/mac6labs/doc2md:latest
     container_name: doc2md
     restart: unless-stopped
     environment:
-      DOC2MD_TOKEN: ${DOC2MD_TOKEN:?set DOC2MD_TOKEN}
+      DOC2MD_ACCESS_KEY: ${DOC2MD_ACCESS_KEY:?set DOC2MD_ACCESS_KEY}
+      DOC2MD_ENCRYPTION_KEY: ${DOC2MD_ENCRYPTION_KEY:?set DOC2MD_ENCRYPTION_KEY}
       DOC2MD_LLM_PROVIDER: ${DOC2MD_LLM_PROVIDER:-openai}
       DOC2MD_LLM_MODEL: ${DOC2MD_LLM_MODEL:-}
       DOC2MD_LLM_API_KEY: ${DOC2MD_LLM_API_KEY:-}
@@ -1121,10 +1123,40 @@ volumes:
   doc2md-data:
 ```
 
+#### Running without an access key
+
+When only your own application talks to the service, set `DOC2MD_NO_AUTH=true` and publish no port, so the private Docker network is what protects it:
+
+```yaml
+services:
+  app:
+    image: my-app
+    environment:
+      DOC2MD_URL: http://doc2md:4242
+    ports:
+      - "8080:8080"
+
+  doc2md:
+    image: ghcr.io/mac6labs/doc2md:latest
+    environment:
+      DOC2MD_NO_AUTH: "true"
+      DOC2MD_ENCRYPTION_KEY: ${DOC2MD_ENCRYPTION_KEY:?set DOC2MD_ENCRYPTION_KEY}
+      DOC2MD_LLM_MODEL: ${DOC2MD_LLM_MODEL:-}
+      DOC2MD_LLM_API_KEY: ${DOC2MD_LLM_API_KEY:-}
+    volumes:
+      - doc2md-data:/data
+
+volumes:
+  doc2md-data:
+```
+
+- Anyone who can reach the service then has full access: every operation, the dashboard, the history and the files it can read (see [Security](#security)). A warning is logged at startup.
+- `DOC2MD_NO_AUTH` only turns off the access check. `DOC2MD_ENCRYPTION_KEY` is still required, and instances that share a PostgreSQL database need the same one.
+
 **The browser container** runs headless Chrome for JavaScript pages (`render`, `crawl`), so the service's own image stays small. It has no published port: only the service talks to it. Remove the `browser` service and `DOC2MD_BROWSER_URL` if you don't need rendering; web pages are then converted as fetched.
 
 ```bash
-DOC2MD_TOKEN=your-long-random-token DOC2MD_LLM_MODEL=your-model DOC2MD_LLM_API_KEY=your-key docker compose up -d
+DOC2MD_ACCESS_KEY=your-long-random-access-key DOC2MD_ENCRYPTION_KEY=your-32-byte-key DOC2MD_LLM_MODEL=your-model DOC2MD_LLM_API_KEY=your-key docker compose up -d
 ```
 
 Compose also reads these values from a `.env` file next to `docker-compose.yml`. Any other `DOC2MD_*` setting from [Configuration](#configuration) can be added under `environment`.
@@ -1140,18 +1172,24 @@ docker run --read-only -v doc2md-data:/data -p 4242:4242 --env-file .env doc2md
 - Mount documents read-only, e.g. `-v /srv/docs:/docs:ro`, then use `"source": "/docs/a.pdf"`.
 - On SIGTERM, running work gets 30 s to finish. Queued jobs resume on restart. A crawl that was running ends as failed (`interrupted`); start it again, and the pages it already converted are kept (unchanged pages are not converted again).
 
+### Upgrading to 0.7
+
+- **The Docker image has moved** from `ghcr.io/mardix/doc2md` to `ghcr.io/mac6labs/doc2md`. The old address gets no new versions.
+- **`DOC2MD_TOKEN` is now `DOC2MD_ACCESS_KEY`.** Keep its value. Requests still send it in the `X-ACCESS-TOKEN` header.
+- **`DOC2MD_ENCRYPTION_KEY` is now required.** Before, it was made from the token when it wasn't set. If you never set it, let queued jobs and webhooks finish, then add a key: the secrets stored under the old one can't be read afterwards. Finished results, history and crawled sites are not affected.
+
 ### Upgrading from docvisionllm
 
 The service was called `docvisionllm` up to v0.5.1. When you upgrade:
 
-- **Settings:** rename every `DOCVISION_*` variable to `DOC2MD_*`. The service doesn't start while one is set only under its old name, and lists the ones to rename. In a `.env` file:
+- **Settings:** rename every `DOCVISION_*` variable to `DOC2MD_*`, and `DOCVISION_TOKEN` to `DOC2MD_ACCESS_KEY`. The service doesn't start while one is set only under its old name, and lists the ones to rename. In a `.env` file:
 
   ```bash
-  sed -i.bak 's/DOCVISION_/DOC2MD_/g' .env
+  sed -i.bak -e 's/DOCVISION_TOKEN/DOC2MD_ACCESS_KEY/' -e 's/DOCVISION_/DOC2MD_/g' .env
   ```
 
   Delete `.env.bak` afterwards: it holds your secrets.
-- **Docker:** the image is `ghcr.io/mardix/doc2md`, and the compose service, containers and volume are renamed too. The new volume starts empty. To keep your data, point it at the old volume (check its exact name with `docker volume ls`; compose adds the project folder's name in front):
+- **Docker:** the image is `ghcr.io/mac6labs/doc2md`, and the compose service, containers and volume are renamed too. The new volume starts empty. To keep your data, point it at the old volume (check its exact name with `docker volume ls`; compose adds the project folder's name in front):
 
   ```yaml
   volumes:
